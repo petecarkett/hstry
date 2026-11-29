@@ -18,6 +18,10 @@ const DEFAULT_SETTINGS = {
 };
 
 const ALARM_NAME = 'hstry-sync';
+// Per-installation pause: keep live capture and the saved scan checkpoint intact.
+async function historyPollingPaused() {
+  return (await chrome.storage.local.get('hstryHistoryPollingPaused')).hstryHistoryPollingPaused === true;
+}
 const CONTINUE_ALARM_PREFIX = 'hstry-sync-continue-';
 // Never let a short server Retry-After override the slower local 429 budget.
 function nextAllowedAfterRateLimit(name, entry) {
@@ -168,7 +172,9 @@ async function refreshBadge() {
 }
 
 async function clearInterruptedRuns() {
-  const [status, settings] = await Promise.all([getStatus(), getSettings()]);
+  const [status, settings, paused] = await Promise.all([
+    getStatus(), getSettings(), historyPollingPaused(),
+  ]);
   let changed = false;
   for (const [name, entry] of Object.entries(status)) {
     if (!entry?.running) {
@@ -176,7 +182,7 @@ async function clearInterruptedRuns() {
       const extended = entry?.continuationPending && next > (entry.nextAllowedAtMs ?? 0);
       if (extended) { entry.nextAllowedAtMs = next; changed = true; }
       // A worker reload must extend a stale 5-minute alarm after a 429.
-      if (entry?.continuationPending && settings.providers[name] &&
+      if (!paused && entry?.continuationPending && settings.providers[name] &&
           (extended || !await chrome.alarms.get(`${CONTINUE_ALARM_PREFIX}${name}`))) {
         await scheduleContinuation(name,
           Math.max(0.5, (next - Date.now()) / 60_000));
@@ -194,7 +200,7 @@ async function clearInterruptedRuns() {
       const delay = Math.max(
         0.5, (nextAllowedAfterRateLimit(name, entry) - Date.now()) / 60_000
       );
-      await scheduleContinuation(name, delay);
+      if (!paused) await scheduleContinuation(name, delay);
     } else {
       entry.lastError = 'Previous sync was interrupted before a saved checkpoint.';
       entry.progress = { ...entry.progress, phase: 'failed' };
@@ -299,6 +305,13 @@ async function checkApi() {
 }
 
 async function ensureAlarm() {
+  if (await historyPollingPaused()) {
+    await chrome.alarms.clear(ALARM_NAME);
+    for (const alarm of await chrome.alarms.getAll()) {
+      if (alarm.name.startsWith(CONTINUE_ALARM_PREFIX)) await chrome.alarms.clear(alarm.name);
+    }
+    return;
+  }
   const settings = await getSettings();
   const existing = await chrome.alarms.get(ALARM_NAME);
   if (!existing || existing.periodInMinutes !== settings.intervalMinutes) {
@@ -322,6 +335,7 @@ async function runSync(
   await startupReady;
   const settings = await getSettings();
   if (!settings.token) return false;
+  if ((trigger === 'alarm' || trigger === 'continuation') && await historyPollingPaused()) return false;
   const status = await getStatus();
   const selected = Object.entries(PROVIDERS).filter(
     ([name]) =>
@@ -441,7 +455,7 @@ async function runSync(
             Date.now() + continuationMinutes * 60_000,
             nextAllowedAfterRateLimit(name, entry))
           : null;
-        if (result.hasMore) await scheduleContinuation(name,
+        if (result.hasMore && !await historyPollingPaused()) await scheduleContinuation(name,
           Math.max(0.5, (entry.nextAllowedAtMs - Date.now()) / 60_000));
       } catch (err) {
         entry.lastError =
@@ -563,7 +577,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         await setStatusEntry('chatgpt', { ...entry, state, continuationPending: true });
         const delay = Math.max(0.5,
           (nextAllowedAfterRateLimit('chatgpt', entry) - Date.now()) / 60_000);
-        await scheduleContinuation('chatgpt', delay);
+        if (!await historyPollingPaused()) await scheduleContinuation('chatgpt', delay);
         return { ok: true };
       } finally {
         activeProviders.delete('chatgpt');
