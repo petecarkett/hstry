@@ -360,4 +360,37 @@ assert.equal(crossProjectOpen.ok, false, 'cross-project stored URLs must never o
 assert.equal(creates, 1);
 local.set('hstryTakeoverSource:' + sourceId, hostile);
 
+// An expired started receipt cannot silently create a duplicate. Its recovery
+// requires a new explicit user choice after the old tab and intent are gone.
+const orphan = 'https://chatgpt.com/c/55555555-5555-4555-8555-555555555555';
+const orphanKey = 'hstryTakeoverSource:55555555-5555-4555-8555-555555555555';
+const orphanStart = Date.now() - 31 * 60_000;
+local.set(orphanKey, { status: 'started', originalUrl: orphan,
+  tabId: 51, startedAt: orphanStart, automatic: true });
+tabs.set(50, { id: 50, url: orphan });
+tabs.set(51, { id: 51, url: orphan });
+assert.equal((await send(orphan, 'HSTRY_TAKEOVER_STATUS', 50)).recoveryEligible, false,
+  'a live original tab cannot be replaced');
+tabs.delete(51);
+session.set('hstryTakeoverTab:51', { createdAt: Date.now() });
+assert.equal((await send(orphan, 'HSTRY_TAKEOVER_STATUS', 50)).recoveryEligible, false,
+  'an unexpired intent cannot be replaced');
+session.delete('hstryTakeoverTab:51');
+local.get(orphanKey).startedAt = Date.now() - 60_000;
+assert.equal((await send(orphan, 'HSTRY_TAKEOVER_STATUS', 50)).recoveryEligible, false,
+  'a recent orphan must not be retried');
+local.get(orphanKey).startedAt = orphanStart;
+assert.equal((await send(orphan, 'HSTRY_TAKEOVER_STATUS', 50)).recoveryEligible, true);
+const silentRetry = await send(orphan, 'HSTRY_TAKEOVER_START', 50);
+assert.equal(silentRetry.ok, false, 'an orphan cannot restart without explicit recovery');
+assert.equal(local.get(orphanKey).tabId, 51, 'silent retry must preserve the prior receipt');
+const chosenRetry = await send(orphan, 'HSTRY_TAKEOVER_START', 50,
+  false, orphan, { recoverOrphan: true });
+assert.equal(chosenRetry.ok, true);
+assert.equal(chosenRetry.tabId, 50);
+assert.equal(local.get(orphanKey).recoveryOf.previousTabId, 51);
+assert.equal(local.get(orphanKey).recoveryOf.previousStartedAt, orphanStart);
+assert.equal(local.get(orphanKey).automatic, false, 'explicit recovery is not automatic');
+assert.equal(tabs.get(50).url, orphan, 'new prompt is not sent by the worker');
+
 console.log('PASS concurrent four-project continuation isolation, source and destination routing, durable receipts');

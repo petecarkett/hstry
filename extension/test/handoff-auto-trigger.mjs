@@ -16,6 +16,7 @@ function mount(initialWarning, previous = null, active = false, draft = '', scre
   const opens = [];
   let assignedUrl = null, assignments = 0;
   let heldStart = null;
+  let confirmRecovery = false, confirmationCount = 0;
   const sent = [];
   const events = new Map();
   const timers = new Map();
@@ -79,6 +80,7 @@ function mount(initialWarning, previous = null, active = false, draft = '', scre
     assign(url) { assignedUrl = url; assignments++; } };
   const context = {
     document, location, URL,
+    confirm() { confirmationCount++; return confirmRecovery; },
     addEventListener(type, handler) { events.set(`window:${type}`, handler); },
     chrome: {
       runtime: {
@@ -131,6 +133,8 @@ function mount(initialWarning, previous = null, active = false, draft = '', scre
   };
   return {
     sent, opens,
+    allowRecovery() { confirmRecovery = true; },
+    get confirmationCount() { return confirmationCount; },
     get sourceIntent() { return storage.get('hstry.takeover.sourceIntent'); },
     get continuationButton() { return continuationButton; },
     clickContinuation() { continuationClick?.(); },
@@ -436,6 +440,24 @@ const wrongPathRetry = mount(false, null, false, '', 'Normal conversation', fals
 wrongPathRetry.flush();
 await tick();
 assert.equal(wrongPathRetry.sent.length, 0, 'different-chat receipt cannot launch a handoff');
+
+const orphanPending = mount(false, null, false, '', 'Normal conversation', false,
+  '', '', false, null, false,
+  { status: 'started', hasDestination: false, recoveryEligible: true });
+orphanPending.flush();
+await tick();
+assert.equal(orphanPending.continuationButton?.disabled, false);
+assert.equal(orphanPending.continuationButton?.textContent, 'Recover unconfirmed continuation');
+orphanPending.clickContinuation();
+await tick();
+assert.equal(orphanPending.confirmationCount, 1);
+assert.equal(orphanPending.sent.length, 0, 'declining recovery cannot create a chat');
+orphanPending.allowRecovery();
+orphanPending.clickContinuation();
+await tick();
+assert.equal(orphanPending.sent.length, 1);
+assert.equal(orphanPending.sent[0].recoverOrphan, true,
+  'only an explicitly confirmed stale recovery may replace the orphan');
 
 const stalledNavigation = mount(true);
 stalledNavigation.flush();

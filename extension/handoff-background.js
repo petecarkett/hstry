@@ -32,6 +32,18 @@ async function resumeSourceReceipt(source, tabId, receipt) {
     intentToken: record.intentToken, intentCreatedAt: record.createdAt };
 }
 
+// A closed tab and an expired intent are not a verified continuation.
+// Only an explicit source-page retry may replace that orphaned receipt.
+async function recoverableOrphan(receipt) {
+  if (receipt?.status !== 'started' || !Number.isInteger(receipt.tabId) ||
+      !Number.isFinite(receipt.startedAt) || Date.now() < receipt.startedAt ||
+      Date.now() - receipt.startedAt < MAX_AGE_MS) return false;
+  if (await chrome.tabs.get(receipt.tabId).catch(() => null)) return false;
+  const record = (await chrome.storage.session.get(PREFIX + receipt.tabId))[PREFIX + receipt.tabId];
+  return !record || (Number.isFinite(record.createdAt) &&
+    Date.now() >= record.createdAt && Date.now() - record.createdAt >= MAX_AGE_MS);
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg.type !== 'string' || !msg.type.startsWith(TYPE)) return false;
   const senderTab = sender.tab;
@@ -62,6 +74,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const resume = msg.resumePending === true
           ? await resumeSourceReceipt(source, senderTab.id, receipt) : null;
         return { found: true, status: receipt.status, hasDestination: !!verified,
+          recoveryEligible: await recoverableOrphan(receipt),
           ...(resume ? { resume } : {}) };
       }
       if (!verified) throw new Error(
@@ -109,10 +122,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (prior?.status === 'completed') {
         return { existing: true, completed: true, tabId: prior.tabId };
       }
+      if (prior?.status === 'started' && !Number.isInteger(prior.tabId)) {
+        throw new Error('Saved continuation has no verified tab. Do not start a duplicate.');
+      }
       if (Number.isInteger(prior?.tabId)) {
         const resume = await resumeSourceReceipt(parsed, senderTab.id, prior);
         if (resume) return resume;
         const tab = await chrome.tabs.get(prior.tabId).catch(() => null);
+        if (!tab && prior.status === 'started' &&
+            !(msg.recoverOrphan === true && await recoverableOrphan(prior))) {
+          throw new Error('Unverified continuation: explicit recovery is required.');
+        }
         // A started receipt with missing/expired intent cannot safely be
         // replaced: the original submission may already have happened.
         if (tab?.id === senderTab.id && parseConversationUrl(tab.url)?.original === parsed.original) {
@@ -156,6 +176,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         } });
         await chrome.storage.local.set({ [sourceKey]: {
           status: 'started', tabId, startedAt, automatic, originalUrl: parsed.original,
+          ...(prior?.status === 'started' ? { recoveryOf: {
+            previousTabId: prior.tabId, previousStartedAt: prior.startedAt,
+          } } : {}),
         } });
         return { tabId, pendingCaptures: pending, landingUrl: parsed.landing,
           sourceUrl: parsed.original, intentToken, intentCreatedAt: startedAt };
