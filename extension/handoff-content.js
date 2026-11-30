@@ -281,6 +281,7 @@
     if (location.pathname !== path) return;
     if (!result?.ok || !result.found) { old?.remove(); return; }
     const canOpen = result.status === 'completed' && result.hasDestination;
+    const canRecover = result.status === 'started' && result.recoveryEligible === true;
     let button = document.getElementById('hstry-open-continuation');
     if (!button) {
       button = document.createElement('button');
@@ -291,6 +292,11 @@
         'background:#305e46;color:white;cursor:pointer;font:14px sans-serif';
       button.addEventListener('click', async () => {
         if (button.disabled) return;
+        if (button.hstryRecoverOrphan === true) {
+          if (!window.confirm('HSTRY cannot verify the previous continuation. It may already exist. Check for an existing successor before creating another. Start a new continuation anyway?')) return;
+          await startTakeover(button, false, true);
+          return;
+        }
         button.disabled = true;
         button.textContent = 'Opening continuation...';
         let timer;
@@ -310,10 +316,12 @@
       });
       document.body.append(button);
     }
-    button.disabled = !canOpen;
-    button.textContent = canOpen ? 'Open continuation' :
+    button.disabled = !(canOpen || canRecover);
+    button.hstryRecoverOrphan = canRecover;
+    button.textContent = canOpen ? 'Open continuation' : canRecover ? 'Recover unconfirmed continuation' :
       result.status === 'completed' ? 'Continuation recorded (link missing)' : 'Continuation pending';
     button.title = canOpen ? 'Focus the continuation tab or reopen it in a new tab' :
+      canRecover ? 'The original tab and intent expired. Confirm before starting another chat.' :
       'No verified destination URL is stored. HSTRY will not guess or create a duplicate.';
   }
 
@@ -324,7 +332,7 @@
       !!document.querySelector?.('[aria-label="Remove attachment"], [data-testid="attachment-preview"]');
   }
 
-  async function startTakeover(btn, automatic = false) {
+  async function startTakeover(btn, automatic = false, recoverOrphan = false) {
     if (btn.disabled) return;
     if (serverLimitPath === location.pathname && rejectedTooLong) {
       fallbackBanner('HSTRY paused: the rejected message could not be preserved safely. Copy it before continuing.');
@@ -346,7 +354,7 @@
     let startTimeout;
     try {
       const result = await Promise.race([
-        send({ type: 'HSTRY_TAKEOVER_START', automatic, sourceUrl: requestedSource,
+        send({ type: 'HSTRY_TAKEOVER_START', automatic, recoverOrphan, sourceUrl: requestedSource,
           failedMessage: serverLimitPath === sourcePath ? rejectedMessage : '',
           missingAttachments: serverLimitPath === sourcePath && rejectedHasAttachments }),
         new Promise(resolve => { startTimeout = setTimeout(async () => {
