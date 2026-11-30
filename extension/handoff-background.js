@@ -186,7 +186,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // Failed persistence leaves the source page in place. Clear partial
         // receipts so the same tab can retry safely.
         await chrome.storage.session.remove(PREFIX + tabId).catch(() => {});
-        await chrome.storage.local.remove(sourceKey).catch(() => {});
+        // A failed retry cannot erase or overwrite an older durable receipt.
+        if (!prior) await chrome.storage.local.remove(sourceKey).catch(() => {});
         throw error;
       }
     })();

@@ -8,6 +8,7 @@ const other = 'https://chatgpt.com/c/cccccccc-1111-4222-8333-444444444444';
 const another = 'https://chatgpt.com/c/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 const local = new Map();
 const session = new Map();
+let failLocalWrite = false;
 const tabs = new Map([
   [1, { id: 1, url: original }],
   [2, { id: 2, url: original }],
@@ -52,7 +53,10 @@ globalThis.chrome = {
   storage: {
     local: {
       async get(key) { return { [key]: local.get(key) }; },
-      async set(values) { for (const [k, v] of Object.entries(values)) local.set(k, v); },
+      async set(values) {
+        if (failLocalWrite) { failLocalWrite = false; throw Error('storage set failed'); }
+        for (const [k, v] of Object.entries(values)) local.set(k, v);
+      },
       async remove(key) { local.delete(key); },
     },
     session: {
@@ -384,6 +388,13 @@ assert.equal((await send(orphan, 'HSTRY_TAKEOVER_STATUS', 50)).recoveryEligible,
 const silentRetry = await send(orphan, 'HSTRY_TAKEOVER_START', 50);
 assert.equal(silentRetry.ok, false, 'an orphan cannot restart without explicit recovery');
 assert.equal(local.get(orphanKey).tabId, 51, 'silent retry must preserve the prior receipt');
+const oldOrphan = { ...local.get(orphanKey) };
+failLocalWrite = true;
+const failedRecovery = await send(orphan, 'HSTRY_TAKEOVER_START', 50,
+  false, orphan, { recoverOrphan: true });
+assert.equal(failedRecovery.ok, false, 'failed receipt write must not navigate or complete');
+assert.deepEqual(local.get(orphanKey), oldOrphan, 'failed recovery retains original receipt');
+assert.equal(session.has('hstryTakeoverTab:50'), false, 'failed recovery clears only its own intent');
 const chosenRetry = await send(orphan, 'HSTRY_TAKEOVER_START', 50,
   false, orphan, { recoverOrphan: true });
 assert.equal(chosenRetry.ok, true);
