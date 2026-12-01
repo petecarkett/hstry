@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { takeoverPrompt } from '../handoff-core.js';
+
+async function run(mode) {
 
 // A destination tab may receive the HSTRY wake before ChatGPT mounts the editor.
 // Later DOM insertion must resume the same handoff, without a new chat or duplicate send.
@@ -17,9 +20,12 @@ let doneAttempts = 0;
 let bannerCount = 0;
 const bannerMessages = [];
 let editorValue = '';
+let firstUserText = '';
 let restoreStaleDraftAfterInsert = false;
 let releaseFirstPoll;
 const sourceUrl = 'https://chatgpt.com/c/11111111-1111-4111-8111-111111111111';
+const prompt = takeoverPrompt(sourceUrl);
+const wrongPrompt = takeoverPrompt('https://chatgpt.com/c/22222222-2222-4222-8222-222222222222');
 const intentToken = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
 let sourceIntent = null;
 
@@ -36,6 +42,7 @@ const sendButton = {
   getBoundingClientRect: () => ({ width: 42, height: 42 }),
   click: () => {
     composerSends++;
+    firstUserText = mode === 'wrong-submitted' ? wrongPrompt : mode === 'missing-submitted' ? '' : editorValue;
     editorValue = '';
     context.location.pathname = '/c/99999999-aaaa-4bbb-8ccc-dddddddddddd';
   },
@@ -44,7 +51,8 @@ const context = {
   document: {
     body: { textContent: '', append(element) { bannerMessages.push(element.textContent); } },
     getElementById: () => null,
-    querySelector: () => null,
+    querySelector: selector => selector.includes('data-user-message-bubble') && firstUserText
+      ? { innerText: firstUserText } : null,
     querySelectorAll: selector => {
       if (selector.startsWith('#prompt-textarea') && selector.includes('[contenteditable="true"][data-composer-markdown]')) return ready ? [editor] : [];
       if (selector.startsWith('button[data-testid="send-button"]')) {
@@ -105,9 +113,12 @@ const context = {
             message.type === 'HSTRY_TAKEOVER_DONE') {
           assert.equal(message.sourceUrl, sourceUrl);
           assert.equal(message.intentToken, intentToken);
+          if (message.type === 'HSTRY_TAKEOVER_DONE') {
+            assert.equal(message.observedPrompt, prompt.replace(/\s+/g, ' ').trim());
+          }
         }
         const response = () => callback(message.type === 'HSTRY_TAKEOVER_POLL'
-          ? { ok: true, found: true, prompt: 'HSTRY recovery fixture prompt',
+          ? { ok: true, found: true, prompt,
               original: sourceUrl, intentToken, landingPath: '/' }
           : doneAttempts === 1 ? { ok: true, pending: true } : { ok: true, completed: true });
         // A congested Chrome worker can hold the FIRST storage response for
@@ -190,6 +201,14 @@ flushTimers();
 await settle();
 assert.equal(editorValue, '', 'native submit clears the input');
 assert.equal(composerSends, 1);
+if (mode !== 'correct') {
+  for (let i = 0; i < 45; i++) { flushTimers(); await settle(); }
+  assert.equal(doneAttempts, 0, 'wrong or missing first user message must not receive DONE: ' + mode);
+  assert.equal(finished, false);
+  assert.equal(composerSends, 1, 'uncertain native submission must not be replayed');
+  assert.ok(bannerMessages.some(text => /do not (?:resend|send)/i.test(text)));
+  return;
+}
 assert.equal(finished, false, 'a pending receipt must not be marked complete');
 flushTimers();
 await settle();
@@ -208,3 +227,6 @@ flushTimers();
 await settle();
 assert.equal(composerSends, 1, 'subsequent mutations must not submit twice');
 console.log('PASS late composer recovers the original pending handoff exactly once');
+
+}
+for (const mode of ['wrong-submitted', 'missing-submitted', 'correct']) await run(mode);
