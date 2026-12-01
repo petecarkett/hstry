@@ -228,6 +228,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // document URL when several ChatGPT projects are changing at once.
       const sourceKey = SOURCE_PREFIX + original.id;
       if (msg.type === 'HSTRY_TAKEOVER_DONE') {
+        const normalize = text => text.replace(/\s+/g, ' ').trim();
+        if (typeof msg.observedPrompt !== 'string' || typeof record.prompt !== 'string' ||
+            !normalize(record.prompt) || normalize(msg.observedPrompt) !== normalize(record.prompt)) {
+          throw new Error('The first submitted message does not match the saved continuation prompt.');
+        }
         if (!isContinuationDestinationPath(original, msg.pagePath, true)) {
           throw new Error('Continuation destination changed project before completion.');
         }

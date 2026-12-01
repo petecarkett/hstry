@@ -87,7 +87,8 @@ const send = (url, type, tabId, automatic = false, frameUrl = url, extra = {}) =
   const bound = session.get('hstryTakeoverTab:' + tabId);
   const keepOpen = listener({ type, automatic, pagePath: new URL(url).pathname,
     ...(['HSTRY_TAKEOVER_POLL', 'HSTRY_TAKEOVER_DONE'].includes(type) && bound
-      ? { sourceUrl: bound.original, intentToken: bound.intentToken } : {}),
+      ? { sourceUrl: bound.original, intentToken: bound.intentToken,
+          ...(type === 'HSTRY_TAKEOVER_DONE' ? { observedPrompt: bound.prompt } : {}) } : {}),
     ...(['HSTRY_TAKEOVER_START', 'HSTRY_TAKEOVER_STATUS', 'HSTRY_TAKEOVER_OPEN'].includes(type)
       ? { sourceUrl: url } : {}), ...extra }, sender, resolve);
   assert.equal(keepOpen, true);
@@ -204,6 +205,14 @@ const movedDone = await send(newChat, 'HSTRY_TAKEOVER_DONE', 1);
 assert.equal(movedDone.ok, false);
 assert.equal(session.has('hstryTakeoverTab:1'), true);
 tabs.get(1).url = newChat;
+const wrongPrompt = pending.prompt.replace(original, other);
+assert.equal(wrongPrompt.slice(0, 32), pending.prompt.slice(0, 32));
+for (const observedPrompt of [undefined, wrongPrompt]) {
+  const rejected = await send(newChat, 'HSTRY_TAKEOVER_DONE', 1, false, newChat, { observedPrompt });
+  assert.equal(rejected.ok, false, 'destination URL alone must not complete a different source prompt');
+  assert.equal(session.has('hstryTakeoverTab:1'), true);
+  assert.equal(local.get('hstryTakeoverSource:' + sourceId).status, 'started');
+}
 const done = await send(landing, 'HSTRY_TAKEOVER_DONE', 1, false, landing,
   { pagePath: new URL(newChat).pathname });
 assert.equal(done.ok, true);

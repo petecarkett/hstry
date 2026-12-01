@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "hstry sync",
-  "version": "0.4.69",
+  "version": "0.4.70",
   "description": "Capture ChatGPT personal and project conversations into the private local hstry archive.",
   "permissions": [
     "alarms",
@@ -22,7 +22,7 @@
     "default_title": "hstry sync",
     "default_popup": "popup.html"
   },
-  "version_name": "0.4.69 HSTRY fail-closed source prompt submission",
+  "version_name": "0.4.70 HSTRY verified continuation receipts",
   "content_scripts": [
     {
       "matches": [
