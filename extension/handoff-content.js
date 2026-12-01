@@ -500,6 +500,10 @@
       el.getBoundingClientRect().height > 0 && !el.hasAttribute('disabled')) || null;
   }
 
+  const composerText = el => el instanceof HTMLTextAreaElement
+    ? el.value : el.innerText ?? el.textContent ?? '';
+  const comparableText = value => String(value || '').replace(/\s+/g, ' ').trim();
+
   function enterPrompt(el, prompt) {
     el.focus();
     if (el instanceof HTMLTextAreaElement) {
@@ -583,7 +587,17 @@
       }
       resumeWhenComposerReady = false;
       if (!onHandoffLanding(result.landingPath)) throw new Error('Destination project changed before composing');
+      if (comparableText(composerText(editor))) {
+        throw new Error('Destination composer contains an existing draft; continuation paused');
+      }
       if (!enterPrompt(editor, prompt)) throw new Error('ChatGPT did not accept the takeover text');
+      // ChatGPT can restore a previous draft as its editor hydrates. Let its
+      // native state settle before checking the *whole* intended instruction.
+      await pause(350);
+      if (!onHandoffLanding(result.landingPath) || editableElement() !== editor ||
+          comparableText(composerText(editor)) !== comparableText(prompt)) {
+        throw new Error('Destination composer changed the continuation; nothing was sent');
+      }
       // Wait for ChatGPT to enable its native send control.
       let button;
       for (let i = 0; i < 20; i++) {
@@ -593,7 +607,10 @@
         await pause(250);
       }
       if (!button) throw new Error('Takeover text is ready; send it manually');
-      if (!onHandoffLanding(result.landingPath)) throw new Error('Destination project changed before sending');
+      if (!onHandoffLanding(result.landingPath) ||
+          comparableText(composerText(editor)) !== comparableText(prompt)) {
+        throw new Error('Destination composer changed the continuation; nothing was sent');
+      }
       const handoffSubmitAtMs = Date.now();
       if (newChatLanding) {
         firstSubmittedAtMs ??= handoffSubmitAtMs;
@@ -644,7 +661,9 @@
       const message = String(e.message || e);
       fallbackBanner(/Destination project changed/.test(message)
         ? 'HSTRY paused because the tab changed projects. Do not send the continuation here; return to its original project.'
-        : 'HSTRY takeover: ' + message + (clicked &&
+        : /Destination composer/.test(message)
+          ? 'HSTRY paused because the destination draft does not match the initiating chat. Do not send it; clear or save the draft first.'
+          : 'HSTRY takeover: ' + message + (clicked &&
           !(editableElement()?.value || editableElement()?.textContent || '').includes(prompt.slice(0, 32))
           ? '. The instruction may already have been sent; do not send it again.'
           : '. If the instruction is in the composer, press Send. Otherwise retry from the original chat.'));
