@@ -15,7 +15,9 @@ let composerSends = 0;
 let finished = false;
 let doneAttempts = 0;
 let bannerCount = 0;
+const bannerMessages = [];
 let editorValue = '';
+let restoreStaleDraftAfterInsert = false;
 let releaseFirstPoll;
 const sourceUrl = 'https://chatgpt.com/c/11111111-1111-4111-8111-111111111111';
 const intentToken = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
@@ -40,7 +42,7 @@ const sendButton = {
 };
 const context = {
   document: {
-    body: { textContent: '' },
+    body: { textContent: '', append(element) { bannerMessages.push(element.textContent); } },
     getElementById: () => null,
     querySelector: () => null,
     querySelectorAll: selector => {
@@ -50,12 +52,16 @@ const context = {
       }
       return [];
     },
-    createElement: () => { bannerCount++; return {}; },
+    createElement: () => { bannerCount++; return { setAttribute() {}, style: {}, textContent: '' }; },
     addEventListener() {},
     createRange: () => ({ selectNodeContents() {} }),
     execCommand: (cmd, _ui, text) => {
       assert.equal(cmd, 'insertText');
       editorValue = text;
+      if (restoreStaleDraftAfterInsert) {
+        restoreStaleDraftAfterInsert = false;
+        queueMicrotask(() => { editorValue = 'Restored draft from another chat'; });
+      }
       return true;
     },
   },
@@ -162,8 +168,26 @@ assert.equal(composerSends, 0,
   'a delayed source-A handoff must not write or send in project B');
 assert.equal(finished, false, 'cross-project page must not receive a completion receipt');
 context.location.pathname = '/';
-observerCallback(); // Returning to the intended landing may resume the handoff.
-await settle(); // No timer ticks: the DOM change itself must resume the handoff.
+editorValue = 'Unrelated draft from a different chat';
+observerCallback(); // A cached destination draft must never be overwritten or sent.
+await settle();
+assert.equal(composerSends, 0, 'an unrelated destination draft must block automatic sending');
+assert.equal(editorValue, 'Unrelated draft from a different chat', 'preserve the existing draft');
+assert.equal(finished, false, 'do not acknowledge a blocked handoff');
+editorValue = ''; // The user has safely cleared the unrelated draft.
+restoreStaleDraftAfterInsert = true;
+observerCallback();
+await settle();
+flushTimers(); // A delayed React draft restore races the native send control.
+await settle();
+assert.equal(composerSends, 0, 'restored stale draft must never be sent');
+assert.equal(editorValue, 'Restored draft from another chat');
+assert.equal(finished, false, 'do not acknowledge a stale editor submission');
+editorValue = '';
+observerCallback();
+await settle();
+flushTimers();
+await settle();
 assert.equal(editorValue, '', 'native submit clears the input');
 assert.equal(composerSends, 1);
 assert.equal(finished, false, 'a pending receipt must not be marked complete');
@@ -172,9 +196,12 @@ await settle();
 assert.equal(finished, true);
 assert.equal(composerSends, 1, 'receipt retry never resends the native prompt');
 assert.deepEqual(sent, ['HSTRY_TAKEOVER_POLL', 'HSTRY_TAKEOVER_POLL',
+  'HSTRY_TAKEOVER_POLL', 'HSTRY_TAKEOVER_POLL',
   'HSTRY_TAKEOVER_DONE', 'HSTRY_TAKEOVER_DONE'],
   'wrong-project navigation must not consume a poll or lose the pending handoff');
-assert.equal(bannerCount, 0);
+assert.equal(bannerCount, 2, 'both unsafe drafts show feedback without submitting');
+assert(bannerMessages.every(text => text.includes('Do not send') && !text.includes('press Send')),
+  'an unsafe draft must not invite the user to manually send the wrong source');
 
 observerCallback();
 flushTimers();
