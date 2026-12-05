@@ -181,6 +181,22 @@ nativeText = '**reply continued**';
 observeNative(); await new Promise(resolve => setImmediate(resolve));
 assert.equal(captured.length, unchangedStart + 2, 'a real native update is retained');
 assert.equal(captured.at(-1).capture.content, nativeText);
+// A genuine reversion must replace an intervening edit, even when its text
+// matches the other producer's older observation.
+elements[3] = makeTurn(renderedId, 'assistant', 'intervening DOM edit');
+observer([]); await trigger();
+assert.equal(captured.at(-1).capture.content, 'intervening DOM edit');
+elements[3] = makeTurn(renderedId, 'assistant', nativeText);
+observer([]); await trigger();
+assert.equal(captured.at(-1).capture.content, nativeText, 'DOM reversion must replace the intervening DOM edit');
+const afterDOMReversion = captured.length;
+nativeText = '**intervening native edit**';
+observeNative(); await new Promise(resolve => setImmediate(resolve));
+assert.equal(captured.at(-1).capture.content, nativeText);
+nativeText = '**reply continued**';
+observeNative(); await new Promise(resolve => setImmediate(resolve));
+assert.equal(captured.at(-1).capture.content, nativeText, 'native reversion must replace the intervening native edit');
+assert.equal(captured.length, afterDOMReversion + 2);
 const installed = fake.__hstryLiveCaptureInitialized;
 vm.runInNewContext(script, fake);
 assert.equal(fake.__hstryLiveCaptureInitialized, installed, 'same-version reinjection is idempotent');
