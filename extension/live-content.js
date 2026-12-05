@@ -107,7 +107,8 @@
       }
       const previousDOM = seen.get(key);
       seen.set(key, msg.content);
-      if (previousDOM === msg.content || nativeSeen.get(key) === msg.content) continue;
+      if (previousDOM === msg.content ||
+          (previousDOM === undefined && nativeSeen.get(key) === msg.content)) continue;
       skippedBaseline.delete(key);
       pending.set(key, msg);
     }
@@ -134,7 +135,8 @@
       const key = `${route.conversationId}:${turn.messageId}`;
       const previousNative = nativeSeen.get(key);
       nativeSeen.set(key, turn.content);
-      if ((previousNative === turn.content || seen.get(key) === turn.content) &&
+      if ((previousNative === turn.content ||
+          (previousNative === undefined && seen.get(key) === turn.content)) &&
           !skippedBaseline.has(key)) continue;
       skippedBaseline.delete(key);
       pending.set(key, { ...route, ...turn, title: document.title });
