@@ -65,7 +65,7 @@ let observer;
 const makeTurn = (id, role, content) => ({
   getAttribute: name => name === 'data-chatgpt-search-message-ids' ? id : null,
   querySelector: selector => {
-    if (selector === '[data-user-message-bubble="true"]') return role === 'user' ? { innerText: content } : null;
+    if (selector === '[data-user-message-bubble="true"]') return role === 'user' ? { innerText: content, querySelector: () => null } : null;
     if (selector === '[data-conversation-role="assistant"]') return role === 'assistant' ? { nextElementSibling: { innerText: content } } : null;
     return null;
   },
@@ -157,6 +157,67 @@ await new Promise(resolve => setImmediate(resolve));
 assert.deepEqual(sentBatches.slice(largeStart).map(b => b.captures.length), [1, 1],
   'large captures remain valid individually instead of exceeding batch byte budget');
 assert.equal(captured.length, 60);
+// The same message has independent native Markdown and rendered DOM forms.
+// Re-observing either unchanged form must not alternate archive content forever.
+const renderedId = '00000000-0000-0000-0000-000000000004';
+let nativeText = '**reply**';
+const observeNative = () => nativeListener({ detail: { conversationId, turns: [
+  { messageId: renderedId, role: 'assistant', content: nativeText },
+] } });
+observeNative(); await new Promise(resolve => setImmediate(resolve));
+const unchangedStart = captured.length;
+for (let i = 0; i < 3; i++) {
+  observer([]); await trigger();
+  observeNative(); await new Promise(resolve => setImmediate(resolve));
+}
+assert.equal(captured.length, unchangedStart, 'unchanged DOM and native representations cannot recapture each other');
+elements[3] = makeTurn(renderedId, 'assistant', 'reply continued');
+observer([]); await trigger();
+assert.equal(captured.length, unchangedStart + 1, 'a real rendered update is retained');
+assert.equal(captured.at(-1).capture.content, 'reply continued');
+observeNative(); await new Promise(resolve => setImmediate(resolve));
+assert.equal(captured.length, unchangedStart + 1, 'unchanged older native text cannot overwrite a fresh DOM observation');
+nativeText = '**reply continued**';
+observeNative(); await new Promise(resolve => setImmediate(resolve));
+assert.equal(captured.length, unchangedStart + 2, 'a real native update is retained');
+assert.equal(captured.at(-1).capture.content, nativeText);
+// A genuine reversion must replace an intervening edit, even when its text
+// matches the other producer's older observation.
+elements[3] = makeTurn(renderedId, 'assistant', 'intervening DOM edit');
+observer([]); await trigger();
+assert.equal(captured.at(-1).capture.content, 'intervening DOM edit');
+elements[3] = makeTurn(renderedId, 'assistant', nativeText);
+observer([]); await trigger();
+assert.equal(captured.at(-1).capture.content, nativeText, 'DOM reversion must replace the intervening DOM edit');
+const afterDOMReversion = captured.length;
+nativeText = '**intervening native edit**';
+observeNative(); await new Promise(resolve => setImmediate(resolve));
+assert.equal(captured.at(-1).capture.content, nativeText);
+nativeText = '**reply continued**';
+observeNative(); await new Promise(resolve => setImmediate(resolve));
+assert.equal(captured.at(-1).capture.content, nativeText, 'native reversion must replace the intervening native edit');
+assert.equal(captured.length, afterDOMReversion + 2);
+// A clipped user bubble contains full source text plus separate display controls.
+// Words like Show more inside the instruction are content and must survive.
+let sourceText = 'Keep the literal words Show more and Show less.\nLine two.';
+let controlText = '\n…\nShow more';
+const body = { get innerText() { return sourceText; } };
+const bubble = { get innerText() { return sourceText + controlText; },
+  querySelector: selector => selector === '.whitespace-pre-wrap' ? body : null };
+elements[2] = {
+  getAttribute: name => name === 'data-chatgpt-search-message-ids' ? messageId : null,
+  querySelector: selector => selector === '[data-user-message-bubble="true"]' ? bubble : null,
+};
+observer([]); await trigger();
+assert.equal(captured.at(-1).capture.content, sourceText, 'capture only the user message body');
+const beforeToggle = captured.length;
+controlText = '\nShow less';
+observer([]); await trigger();
+assert.equal(captured.length, beforeToggle, 'display expansion is not a message edit');
+sourceText += '\nDo not send notifications.';
+observer([]); await trigger();
+assert.equal(captured.length, beforeToggle + 1, 'real instruction edits remain observable');
+assert.equal(captured.at(-1).capture.content, sourceText);
 const installed = fake.__hstryLiveCaptureInitialized;
 vm.runInNewContext(script, fake);
 assert.equal(fake.__hstryLiveCaptureInitialized, installed, 'same-version reinjection is idempotent');
