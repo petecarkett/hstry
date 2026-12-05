@@ -21,7 +21,7 @@
   const INTENT_KEY = 'hstry.takeover.sourceIntent';
   // A source action, not merely arriving at a new-chat landing, authorizes
   // consuming the pending prompt. This survives same-tab navigation only.
-  function readSourceIntent() {
+  function readSourceIntent(receiptOnly = false) {
     try {
       const record = JSON.parse(sessionStorage.getItem(INTENT_KEY) || 'null');
       if (typeof record?.token !== 'string' ||
@@ -29,7 +29,7 @@
           typeof record.sourceUrl !== 'string' ||
           typeof record.landingUrl !== 'string' ||
           !Number.isFinite(record.at) ||
-          Date.now() < record.at || Date.now() - record.at >= 30 * 60_000) return null;
+          Date.now() < record.at || (!receiptOnly && Date.now() - record.at >= 30 * 60_000)) return null;
       const source = new URL(record.sourceUrl);
       const landing = new URL(record.landingUrl);
       if (source.origin !== 'https://chatgpt.com' ||
@@ -551,7 +551,43 @@
     return path === expected || (expected !== '/' && path === expected + '/project');
   }
 
+  function firstSubmittedPrompt() {
+    const bubble = document.querySelector('[data-user-message-bubble="true"]') ||
+      document.querySelector('[data-message-author-role="user"]');
+    // Use the same message body as live-content.js; collapsed-bubble controls
+    // are presentation, and must not be appended to the submitted instruction.
+    const body = bubble?.querySelector?.('.whitespace-pre-wrap') || bubble;
+    return comparableText(body?.innerText || body?.textContent);
+  }
+
+  let lastReceiptAttempt = '', lastReceiptAttemptAt = 0;
+  async function reconcileSubmittedHandoff() {
+    if (handoffStarted || checkingHandoff) return;
+    const intent = readSourceIntent(true);
+    if (!intent) return;
+    const path = location.pathname, sourcePath = new URL(intent.sourceUrl).pathname;
+    if (!/\/c\/[0-9a-f-]{36}\/?$/i.test(path) || path === sourcePath ||
+        path.replace(/\/c\/[^/]+\/?$/, '') !== sourcePath.replace(/\/c\/[^/]+\/?$/, '')) return;
+    const observedPrompt = firstSubmittedPrompt();
+    if (!observedPrompt) return;
+    const key = JSON.stringify([intent.token, path, observedPrompt]);
+    if (key === lastReceiptAttempt && Date.now() - lastReceiptAttemptAt < 12_000) return;
+    lastReceiptAttempt = key; lastReceiptAttemptAt = Date.now(); checkingHandoff = true;
+    try {
+      const done = await send({ type: 'HSTRY_TAKEOVER_DONE', pagePath: path,
+        sourceUrl: intent.sourceUrl, intentToken: intent.token, observedPrompt });
+      const current = readSourceIntent(true);
+      if (done?.ok && done.completed && location.pathname === path &&
+          current?.token === intent.token && current?.sourceUrl === intent.sourceUrl) {
+        sessionStorage.removeItem(INTENT_KEY);
+        document.getElementById('hstry-takeover-feedback')?.remove();
+      }
+    } catch { /* Preserve the pending receipt and never submit again. */ }
+    finally { checkingHandoff = false; }
+  }
+
   async function takeOverIfPending() {
+    await reconcileSubmittedHandoff();
     if (handoffStarted || checkingHandoff ||
         (resumeWhenComposerReady && !editableElement())) return;
     const intent = readSourceIntent();
@@ -574,6 +610,11 @@
     }
     handoffStarted = true;
     const prompt = result.prompt;
+    if (typeof prompt !== 'string' || prompt.split('\n')[1] !== intent.sourceUrl) {
+      fallbackBanner('HSTRY blocked: the saved prompt does not match this source conversation.');
+      return;
+    }
+    const expectedPrompt = comparableText(prompt);
     let clicked = false;
     try {
       const editor = editableElement();
@@ -587,7 +628,7 @@
       }
       resumeWhenComposerReady = false;
       if (!onHandoffLanding(result.landingPath)) throw new Error('Destination project changed before composing');
-      if (comparableText(composerText(editor))) {
+      if (comparableText(composerText(editor)) || hasUnsentComposer()) {
         throw new Error('Destination composer contains an existing draft; continuation paused');
       }
       if (!enterPrompt(editor, prompt)) throw new Error('ChatGPT did not accept the takeover text');
@@ -607,8 +648,14 @@
         await pause(250);
       }
       if (!button) throw new Error('Takeover text is ready; send it manually');
-      if (!onHandoffLanding(result.landingPath) ||
-          comparableText(composerText(editor)) !== comparableText(prompt)) {
+      const currentIntent = readSourceIntent();
+      if (currentIntent?.token !== intent.token || currentIntent?.sourceUrl !== intent.sourceUrl) {
+        fallbackBanner('HSTRY blocked: the source intent changed before Send. Nothing was submitted.');
+        return;
+      }
+      if (!onHandoffLanding(result.landingPath) || editableElement() !== editor ||
+          comparableText(composerText(editor)) !== expectedPrompt ||
+          (editor.closest?.('form') && editor.closest('form') !== button.closest?.('form'))) {
         throw new Error('Destination composer changed the continuation; nothing was sent');
       }
       const handoffSubmitAtMs = Date.now();
@@ -617,20 +664,20 @@
         firstSubmittedPath ??= location.pathname;
         titlePredecessorUrl = intent.sourceUrl;
       }
-      button.click();
       clicked = true;
+      button.click();
       // A native click alone is not a successful submission. Keep the handoff
       // pending if ChatGPT leaves the instruction in the composer.
       let submitted = false;
       for (let i = 0; i < 40; i++) {
         if (!onHandoffLanding(result.landingPath) ||
-            !(editor.value || editor.textContent || '').includes(prompt.slice(0, 32))) {
+            comparableText(composerText(editor)) !== expectedPrompt) {
           submitted = true;
           break;
         }
         await pause(250);
       }
-      if (!submitted) throw new Error('Takeover text remains in the composer; send it manually');
+      if (!submitted) throw new Error('Takeover text remains in the composer; submission is unverified');
       if (newChatLanding) {
         newChatSubmitted = true;
         firstSubmittedAtMs ??= handoffSubmitAtMs;
@@ -641,10 +688,21 @@
         throw new Error('ChatGPT has not created a new conversation. The handoff remains pending.');
       }
       const destinationPath = location.pathname;
+      // An emptied composer or new URL does not prove which prompt was sent.
+      let observedPrompt = '';
+      for (let i = 0; i < 40 && location.pathname === destinationPath; i++) {
+        observedPrompt = firstSubmittedPrompt();
+        if (observedPrompt) break;
+        await pause(250);
+      }
+      if (location.pathname !== destinationPath || observedPrompt !== expectedPrompt) {
+        fallbackBanner('HSTRY blocked completion: the first submitted message does not match the saved source prompt. Do not resend automatically.');
+        return;
+      }
       let done;
       for (let i = 0; i < 40 && location.pathname === destinationPath; i++) {
         done = await send({ type:'HSTRY_TAKEOVER_DONE', pagePath: destinationPath,
-          intentToken: intent.token, sourceUrl: intent.sourceUrl });
+          intentToken: intent.token, sourceUrl: intent.sourceUrl, observedPrompt });
         if (!done?.ok || !done.pending) break;
         await pause(250);
       }
@@ -658,15 +716,15 @@
         handoffStarted = false;
         resumeWhenComposerReady = true;
       }
+      if (clicked && !onHandoffLanding(result.landingPath)) handoffStarted = false;
       const message = String(e.message || e);
       fallbackBanner(/Destination project changed/.test(message)
         ? 'HSTRY paused because the tab changed projects. Do not send the continuation here; return to its original project.'
         : /Destination composer/.test(message)
           ? 'HSTRY paused because the destination draft does not match the initiating chat. Do not send it; clear or save the draft first.'
-          : 'HSTRY takeover: ' + message + (clicked &&
-          !(editableElement()?.value || editableElement()?.textContent || '').includes(prompt.slice(0, 32))
-          ? '. The instruction may already have been sent; do not send it again.'
-          : '. If the instruction is in the composer, press Send. Otherwise retry from the original chat.'));
+          : 'HSTRY takeover: ' + message + (clicked
+          ? '. A send was attempted; do not send it again until the destination is verified.'
+          : '. Check the composer and source before retrying.'));
     }
   }
 
@@ -706,6 +764,7 @@
 
   let observer;
   function scheduleWarningCheck() {
+    void reconcileSubmittedHandoff();
     // Background tabs throttle timers, but DOM changes can wake a ready composer.
     const intent = readSourceIntent();
     if (resumeWhenComposerReady && editableElement() && intent &&

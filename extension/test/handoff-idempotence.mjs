@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { recordedContinuations } from '../handoff-core.js';
+import { recordedContinuations, takeoverPrompt } from '../handoff-core.js';
 
 const original = 'https://chatgpt.com/g/g-p-6818bc97551c8191865a07d09f7b3678-1hood/c/6add53d9-4c88-83ed-a57d-6a602a257293';
 const landing = 'https://chatgpt.com/g/g-p-6818bc97551c8191865a07d09f7b3678-1hood';
@@ -87,7 +87,8 @@ const send = (url, type, tabId, automatic = false, frameUrl = url, extra = {}) =
   const bound = session.get('hstryTakeoverTab:' + tabId);
   const keepOpen = listener({ type, automatic, pagePath: new URL(url).pathname,
     ...(['HSTRY_TAKEOVER_POLL', 'HSTRY_TAKEOVER_DONE'].includes(type) && bound
-      ? { sourceUrl: bound.original, intentToken: bound.intentToken } : {}),
+      ? { sourceUrl: bound.original, intentToken: bound.intentToken,
+          ...(type === 'HSTRY_TAKEOVER_DONE' ? { observedPrompt: bound.prompt } : {}) } : {}),
     ...(['HSTRY_TAKEOVER_START', 'HSTRY_TAKEOVER_STATUS', 'HSTRY_TAKEOVER_OPEN'].includes(type)
       ? { sourceUrl: url } : {}), ...extra }, sender, resolve);
   assert.equal(keepOpen, true);
@@ -204,6 +205,14 @@ const movedDone = await send(newChat, 'HSTRY_TAKEOVER_DONE', 1);
 assert.equal(movedDone.ok, false);
 assert.equal(session.has('hstryTakeoverTab:1'), true);
 tabs.get(1).url = newChat;
+const wrongPrompt = pending.prompt.replace(original, other);
+assert.equal(wrongPrompt.slice(0, 32), pending.prompt.slice(0, 32));
+for (const observedPrompt of [undefined, wrongPrompt]) {
+  const rejected = await send(newChat, 'HSTRY_TAKEOVER_DONE', 1, false, newChat, { observedPrompt });
+  assert.equal(rejected.ok, false, 'destination URL alone must not complete a different source prompt');
+  assert.equal(session.has('hstryTakeoverTab:1'), true);
+  assert.equal(local.get('hstryTakeoverSource:' + sourceId).status, 'started');
+}
 const done = await send(landing, 'HSTRY_TAKEOVER_DONE', 1, false, landing,
   { pagePath: new URL(newChat).pathname });
 assert.equal(done.ok, true);
@@ -316,6 +325,37 @@ for (const [url, tabId] of starts) {
 const crossTab = await send(tabs.get(7).url, 'HSTRY_TAKEOVER_POLL', 6);
 assert.equal(crossTab.found, false, 'another project cannot consume the first tab handoff');
 assert(starts.every(([,tabId]) => session.has('hstryTakeoverTab:' + tabId)));
+
+// An expired intent can verify an existing exact submission, but cannot send again.
+const expiredIntent = session.get('hstryTakeoverTab:6');
+expiredIntent.createdAt = Date.now() - 31 * 60_000;
+const expiredBefore = structuredClone(expiredIntent);
+assert.equal((await send(tabs.get(6).url, 'HSTRY_TAKEOVER_POLL', 6)).found, false);
+assert.deepEqual(session.get('hstryTakeoverTab:6'), expiredBefore,
+  'Expiry must retain the original evidence for receipt-only recovery');
+const expiredDestination = starts[0][0].replace(/\/c\/[^/]+$/, '/c/66666666-6666-4666-8666-666666666666');
+tabs.get(6).url = expiredDestination;
+for (const observedPrompt of [undefined, takeoverPrompt(other)]) {
+  const rejected = await send(expiredDestination, 'HSTRY_TAKEOVER_DONE', 6, false,
+    expiredDestination, { observedPrompt });
+  assert.equal(rejected.ok, false);
+  assert.deepEqual(session.get('hstryTakeoverTab:6'), expiredBefore);
+}
+const originalExpiredPrompt = expiredIntent.prompt;
+expiredIntent.prompt = takeoverPrompt(other);
+assert.equal((await send(expiredDestination, 'HSTRY_TAKEOVER_DONE', 6)).ok, false,
+  'Matching corrupted prompt bytes cannot impersonate another source');
+expiredIntent.prompt = originalExpiredPrompt;
+const futureDate = expiredIntent.createdAt;
+expiredIntent.createdAt = Date.now() + 60_000;
+assert.equal((await send(expiredDestination, 'HSTRY_TAKEOVER_DONE', 6)).ok, false,
+  'A future-dated intent is invalid even for receipt-only recovery');
+expiredIntent.createdAt = futureDate;
+const recoveredReceipt = await send(expiredDestination, 'HSTRY_TAKEOVER_DONE', 6);
+assert.equal(recoveredReceipt.completed, true);
+assert.equal(local.get('hstryTakeoverSource:' + starts[0][0].split('/').at(-1)).destinationUrl, expiredDestination);
+assert.equal(session.has('hstryTakeoverTab:6'), false);
+
 
 // Reopening uses the durable completed receipt, even after its original tab closes.
 permitReopenLookup = true;
