@@ -7,6 +7,8 @@
   catch { /* A previous extension context can be invalidated. */ }
   const msgId = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
   const seen = new Map();
+  // Native Markdown and rendered DOM text are independent observations.
+  const nativeSeen = new Map();
   const skippedBaseline = new Set();
   let pending;
   try { pending = previous?.pending instanceof Map ? previous.pending : new Map(); }
@@ -90,6 +92,7 @@
     if (initial) {
       lastConversation = route.conversationId;
       seen.clear();
+      nativeSeen.clear();
       skippedBaseline.clear();
     }
     const messages = [...document.querySelectorAll('[data-chatgpt-search-message-ids]')]
@@ -102,8 +105,9 @@
         skippedBaseline.add(key);
         continue;
       }
-      if (seen.get(key) === msg.content) continue;
+      const previousDOM = seen.get(key);
       seen.set(key, msg.content);
+      if (previousDOM === msg.content || nativeSeen.get(key) === msg.content) continue;
       skippedBaseline.delete(key);
       pending.set(key, msg);
     }
@@ -128,9 +132,11 @@
           typeof turn.content !== 'string' || !turn.content.trim() ||
           turn.content.length > 500_000) continue;
       const key = `${route.conversationId}:${turn.messageId}`;
-      if (seen.get(key) === turn.content && !skippedBaseline.has(key)) continue;
+      const previousNative = nativeSeen.get(key);
+      nativeSeen.set(key, turn.content);
+      if ((previousNative === turn.content || seen.get(key) === turn.content) &&
+          !skippedBaseline.has(key)) continue;
       skippedBaseline.delete(key);
-      seen.set(key, turn.content);
       pending.set(key, { ...route, ...turn, title: document.title });
     }
     flush();
