@@ -212,8 +212,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         return { found: false };
       }
-      if (Date.now() - record.createdAt > MAX_AGE_MS) {
-        await chrome.storage.session.remove(key);
+      if (!Number.isFinite(record.createdAt) || Date.now() < record.createdAt) {
+        throw new Error('Invalid continuation intent time.');
+      }
+      // Expiry ends permission to send. Keep evidence for an already-submitted
+      // message; DONE must still prove the whole prompt, source and live tab.
+      if (msg.type === 'HSTRY_TAKEOVER_POLL' && Date.now() - record.createdAt >= MAX_AGE_MS) {
         return { found: false };
       }
       const current = new URL(senderTab.url || sender.url);
@@ -228,6 +232,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // document URL when several ChatGPT projects are changing at once.
       const sourceKey = SOURCE_PREFIX + original.id;
       if (msg.type === 'HSTRY_TAKEOVER_DONE') {
+        const normalize = text => text.replace(/\s+/g, ' ').trim();
+        if (typeof msg.observedPrompt !== 'string' || typeof record.prompt !== 'string' ||
+            record.prompt.split('\n')[1] !== original.original ||
+            normalize(msg.observedPrompt) !== normalize(record.prompt)) {
+          throw new Error('The first submitted message does not match the saved continuation prompt.');
+        }
         if (!isContinuationDestinationPath(original, msg.pagePath, true)) {
           throw new Error('Continuation destination changed project before completion.');
         }
@@ -252,8 +262,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (prior?.tabId != null && prior.tabId !== senderTab.id) {
           throw new Error('Continuation receipt belongs to a different tab');
         }
+        if (prior?.status === 'completed') {
+          if (prior.originalUrl !== original.original || prior.destinationUrl !== destination.original) {
+            throw new Error('Existing completion conflicts with this destination.');
+          }
+          await chrome.storage.session.remove(key);
+          return { found: false, completed: true };
+        }
+        if (prior?.status !== 'started' || prior.originalUrl !== original.original) {
+          throw new Error('Original pending receipt is missing or changed.');
+        }
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(normalize(record.prompt)));
+        const promptSha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
         await chrome.storage.local.set({ [sourceKey]: {
           status: 'completed', tabId: senderTab.id,
+          submissionEvidence: { method: 'exact_first_user_message', promptSha256 },
           startedAt: prior?.startedAt ?? record.createdAt,
           completedAt: Date.now(), automatic: record.automatic === true,
           originalUrl: original.original, destinationUrl: destination.original,
