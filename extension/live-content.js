@@ -48,7 +48,7 @@
     const user = node.querySelector('[data-user-message-bubble="true"]');
     const assistantHeading = node.querySelector('[data-conversation-role="assistant"]');
     const role = user ? 'user' : assistantHeading ? 'assistant' : null;
-    const textNode = user || assistantHeading?.nextElementSibling;
+    const textNode = user ? (user.querySelector('.whitespace-pre-wrap') || user) : assistantHeading?.nextElementSibling;
     const content = textNode?.innerText?.trim();
     if (!role || !content) return null;
     return { ...route, messageId: id.toLowerCase(), role, content, title: document.title };
