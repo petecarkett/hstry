@@ -157,6 +157,30 @@ await new Promise(resolve => setImmediate(resolve));
 assert.deepEqual(sentBatches.slice(largeStart).map(b => b.captures.length), [1, 1],
   'large captures remain valid individually instead of exceeding batch byte budget');
 assert.equal(captured.length, 60);
+// The same message has independent native Markdown and rendered DOM forms.
+// Re-observing either unchanged form must not alternate archive content forever.
+const renderedId = '00000000-0000-0000-0000-000000000004';
+let nativeText = '**reply**';
+const observeNative = () => nativeListener({ detail: { conversationId, turns: [
+  { messageId: renderedId, role: 'assistant', content: nativeText },
+] } });
+observeNative(); await new Promise(resolve => setImmediate(resolve));
+const unchangedStart = captured.length;
+for (let i = 0; i < 3; i++) {
+  observer([]); await trigger();
+  observeNative(); await new Promise(resolve => setImmediate(resolve));
+}
+assert.equal(captured.length, unchangedStart, 'unchanged DOM and native representations cannot recapture each other');
+elements[3] = makeTurn(renderedId, 'assistant', 'reply continued');
+observer([]); await trigger();
+assert.equal(captured.length, unchangedStart + 1, 'a real rendered update is retained');
+assert.equal(captured.at(-1).capture.content, 'reply continued');
+observeNative(); await new Promise(resolve => setImmediate(resolve));
+assert.equal(captured.length, unchangedStart + 1, 'unchanged older native text cannot overwrite a fresh DOM observation');
+nativeText = '**reply continued**';
+observeNative(); await new Promise(resolve => setImmediate(resolve));
+assert.equal(captured.length, unchangedStart + 2, 'a real native update is retained');
+assert.equal(captured.at(-1).capture.content, nativeText);
 const installed = fake.__hstryLiveCaptureInitialized;
 vm.runInNewContext(script, fake);
 assert.equal(fake.__hstryLiveCaptureInitialized, installed, 'same-version reinjection is idempotent');
