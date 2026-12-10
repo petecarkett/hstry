@@ -325,22 +325,17 @@ chrome.tabs.onRemoved.addListener(tabId => {
   chrome.storage.session.remove(PREFIX + tabId).catch(() => {});
 });
 
-// A runtime.reload() does not reinject content scripts into already-open
-// chats. Run once per loaded extension context, including same-version reloads.
-const CONTENT_VERSION_KEY = 'hstryTakeoverContentVersion';
+// On worker startup, repair only active ChatGPT tabs. The manifest handles
+// new documents, and onActivated/onUpdated repair other existing tabs later.
+// A full-tab sweep can enqueue hundreds of injections into suspended tabs.
 let contentRefresh;
 function refreshOpenChatScripts() {
   if (contentRefresh) return contentRefresh;
   contentRefresh = (async () => {
     if (!chrome.scripting?.executeScript) return;
-    const version = chrome.runtime.getManifest().version;
-    const saved = await chrome.storage.session.get(CONTENT_VERSION_KEY);
-    const refreshed = saved[CONTENT_VERSION_KEY] === version;
-    // After a worker restart, the current tab may still lack its content script.
-    // Recheck only active chats; a version change still refreshes all open chats.
-    const tabs = await chrome.tabs.query({ url: 'https://chatgpt.com/*',
-      ...(refreshed ? { active: true } : {}) });
-    const injections = Promise.allSettled(tabs.filter(tab => Number.isInteger(tab.id)).flatMap(tab => [
+    const tabs = await chrome.tabs.query({ url: 'https://chatgpt.com/*', active: true });
+    const injections = Promise.allSettled(tabs.filter(tab => Number.isInteger(tab.id) &&
+      !tab.discarded).flatMap(tab => [
       chrome.scripting.executeScript({ target: { tabId: tab.id },
         files: ['handoff-network.js'], world: 'MAIN' }),
       chrome.scripting.executeScript({ target: { tabId: tab.id },
@@ -348,15 +343,11 @@ function refreshOpenChatScripts() {
       chrome.scripting.executeScript({ target: { tabId: tab.id },
         files: ['live-content.js'] }),
     ]));
-    // Do not certify a sweep when a suspended tab timed out or rejected injection.
     let timeout;
-    const results = await Promise.race([injections, new Promise(resolve => {
-      timeout = setTimeout(() => resolve(null), 3000);
+    await Promise.race([injections, new Promise(resolve => {
+      timeout = setTimeout(resolve, 3000);
     })]);
     clearTimeout(timeout);
-    if (!refreshed && results?.every(result => result.status === 'fulfilled')) {
-      await chrome.storage.session.set({ [CONTENT_VERSION_KEY]: version });
-    }
   })().catch(() => {}).finally(() => { contentRefresh = null; });
   return contentRefresh;
 }
