@@ -23,6 +23,13 @@ let activeBanner = null;
 let editorValue = '';
 let sendReady = true;
 let modelReady = true;
+let modelLabel = ['auto-medium', 'missing-model-option', 'unknown-power',
+  'model-changed-draft'].includes(mode) ? '6 Medium' : '6 Extra High';
+let modelMenuOpen = false;
+let modelSubmenuOpen = false;
+let modelSelected = false;
+let reasoningPower = 1;
+let modelClicks = 0;
 let firstUserText = '';
 let restoreStaleDraftAfterInsert = false;
 let releaseFirstPoll;
@@ -51,15 +58,77 @@ const sendButton = {
     context.location.pathname = '/c/99999999-aaaa-4bbb-8ccc-dddddddddddd';
   },
 };
+const controlVisible = {
+  closest: () => null,
+  getClientRects: () => [{ width: 1 }],
+  getAttribute: () => null,
+};
+const modelPicker = {
+  ...controlVisible,
+  disabled: false,
+  get innerText() { return modelReady ? modelLabel : 'GPT-6.2'; },
+  getAttribute(name) { return name === 'aria-expanded' ? String(modelMenuOpen) : null; },
+  click() {
+    modelClicks++;
+    modelMenuOpen = true;
+    if (mode === 'model-changed-draft') editorValue = 'Unexpected restored draft';
+  },
+};
+const modelMenu = {
+  ...controlVisible,
+  dispatchEvent(event) {
+    if (event.key === 'Escape') modelMenuOpen = false;
+  },
+};
+const selectModel = {
+  ...controlVisible,
+  click() { modelSubmenuOpen = true; },
+};
+const six = {
+  ...controlVisible,
+  innerText: 'GPT-6',
+  click() { modelSelected = true; },
+};
+const power = {
+  ...controlVisible,
+  getAttribute(name) { return name === 'aria-describedby' ? 'power-description' : null; },
+  querySelector(query) {
+    return query === '[role="slider"]'
+      ? { getAttribute(name) { return name === 'aria-valuenow' ? String(reasoningPower)
+        : name === 'aria-valuemax' ? mode === 'unknown-power' ? '5' : '4' : null; } }
+      : null;
+  },
+  dispatchEvent(event) {
+    assert.equal(event.type, 'keydown');
+    reasoningPower += event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+    if (reasoningPower === 3) modelLabel = '6 Extra High';
+  },
+};
 const context = {
   document: {
     body: { textContent: '', append(element) { if (element.id === 'hstry-takeover-feedback') activeBanner = element; } },
-    getElementById: id => id === 'hstry-takeover-feedback' ? activeBanner : null,
+    getElementById: id => id === 'hstry-takeover-feedback' ? activeBanner
+      : id === 'power-description' ? { textContent: reasoningPower === 3
+        ? 'Extra High, 4 of 5.' : 'Medium, 2 of 5.' } : null,
     querySelector: selector => selector === 'button[aria-label="Select ChatGPT model"]'
-      ? { disabled: !modelReady, innerText: modelReady ? '6 Extra High' : 'GPT-6.2' }
-      : selector.includes('data-user-message-bubble') && firstUserText
+      ? modelPicker : selector.includes('data-user-message-bubble') && firstUserText
         ? { innerText: firstUserText } : null,
     querySelectorAll: selector => {
+      if (selector === 'button[aria-label="Select ChatGPT model"]') {
+        modelPicker.disabled = !modelReady;
+        return [modelPicker];
+      }
+      if (selector === '[role="menuitemradio"]') {
+        return modelMenuOpen && modelSubmenuOpen &&
+          mode !== 'missing-model-option' ? [six] : [];
+      }
+      if (selector === '[role="menuitem"][aria-label="Select model"]') {
+        return modelMenuOpen && !modelSubmenuOpen ? [selectModel] : [];
+      }
+      if (selector === '[aria-label="Power"][data-reasoning-slider]') {
+        return modelMenuOpen && modelSelected ? [power] : [];
+      }
+      if (selector === '[role="menu"]') return modelMenuOpen ? [modelMenu] : [];
       if (selector.startsWith('#prompt-textarea') && selector.includes('[contenteditable="true"][data-composer-markdown]')) return ready ? [editor] : [];
       if (selector.startsWith('button[data-testid="send-button"]')) {
         return editorValue && sendReady ? [sendButton] : [];
@@ -92,6 +161,8 @@ const context = {
   },
   location: { pathname: '/' },
   URL,
+  getComputedStyle: () => ({ visibility: 'visible' }),
+  KeyboardEvent: class { constructor(type, options) { this.type = type; this.key = options.key; } },
   addEventListener() {},
   sessionStorage: {
     getItem: key => key === 'hstry.takeover.sourceIntent' && sourceIntent
@@ -221,25 +292,55 @@ assert.equal(composerSends, 0, 'an unrelated destination draft must block automa
 assert.equal(editorValue, 'Unrelated draft from a different chat', 'preserve the existing draft');
 assert.equal(finished, false, 'do not acknowledge a blocked handoff');
 editorValue = ''; // The user has safely cleared the unrelated draft.
-restoreStaleDraftAfterInsert = true;
-observerCallback();
-await settle();
-flushTimers(); // A delayed React draft restore races the native send control.
-await settle();
-assert.equal(composerSends, 0, 'restored stale draft must never be sent');
-assert.equal(editorValue, 'Restored draft from another chat');
-assert.equal(finished, false, 'do not acknowledge a stale editor submission');
-editorValue = '';
+if (!['missing-source-model', 'auto-medium', 'missing-model-option',
+  'unknown-power', 'model-changed-draft'].includes(mode)) {
+  restoreStaleDraftAfterInsert = true;
+  observerCallback();
+  await settle();
+  flushTimers(); // A delayed React draft restore races the native send control.
+  await settle();
+  assert.equal(composerSends, 0, 'restored stale draft must never be sent');
+  assert.equal(editorValue, 'Restored draft from another chat');
+  assert.equal(finished, false, 'do not acknowledge a stale editor submission');
+  editorValue = '';
+}
 if (mode === 'delayed-native-send') sendReady = false;
 observerCallback();
 await settle();
 flushTimers();
 await settle();
+if (['auto-medium', 'missing-model-option', 'unknown-power',
+  'model-changed-draft'].includes(mode)) {
+  for (let i = 0; i < 20; i++) { flushTimers(); await settle(); }
+}
 if (mode === 'missing-source-model') {
   for (let i = 0; i < 8; i++) { flushTimers(); await settle(); }
   assert.equal(composerSends, 0, 'legacy intent without model proof must not send');
-  assert.ok(editorValue, 'unverified-model draft stays preserved');
+  assert.equal(editorValue, '', 'legacy intent must not enter a new draft');
   assert.equal(doneAttempts, 0, 'missing model cannot complete a receipt');
+  return;
+}
+if (['missing-model-option', 'unknown-power', 'model-changed-draft'].includes(mode)) {
+  assert.equal(composerSends, 0, 'unverifiable model never reaches Send');
+  assert.equal(doneAttempts, 0, 'no receipt without submission');
+  assert.equal(sourceIntent?.sendAttemptedAt, undefined,
+    'model failure must occur before persisting a Send attempt');
+  assert.equal(editorValue, mode === 'model-changed-draft' ? 'Unexpected restored draft' : '',
+    'model selection must preserve existing composer content');
+  return;
+}
+if (mode === 'auto-medium') {
+  assert.equal(modelLabel, '6 Extra High', 'destination automatically selects Extra High');
+  assert.equal(reasoningPower, 3, 'native reasoning slider reached Extra High');
+  assert.equal(modelMenuOpen, false, 'model menu closes before Send');
+  assert.equal(modelClicks, 1, 'model selection opened exactly once');
+  assert.equal(composerSends, 1, 'automatic selection sends the original prompt exactly once');
+  assert.equal(doneAttempts, 2, 'only the original native receipt was reconciled');
+  assert.equal(finished, true, 'automatic selection completes a verified handoff');
+  observerCallback();
+  flushTimers();
+  await settle();
+  assert.equal(composerSends, 1, 'later DOM activity does not duplicate Send');
   return;
 }
 if (mode === 'delayed-native-send') {
@@ -257,7 +358,7 @@ if (mode === 'delayed-native-send') {
 }
 assert.equal(editorValue, '', 'native submit clears the input');
 assert.equal(composerSends, 1);
-if (!['correct', 'delayed-native-send'].includes(mode)) {
+if (!['correct', 'delayed-native-send', 'auto-medium'].includes(mode)) {
   for (let i = 0; i < 45; i++) { flushTimers(); await settle(); }
   assert.equal(doneAttempts, 0, 'wrong or missing first user message must not receive DONE: ' + mode);
   assert.equal(finished, false);
@@ -297,4 +398,6 @@ assert.equal(composerSends, 1, 'subsequent mutations must not submit twice');
 console.log('PASS late composer recovers the original pending handoff exactly once');
 
 }
-for (const mode of ['prior-attempt', 'missing-source-model', 'wrong-submitted', 'missing-submitted', 'correct', 'delayed-native-send']) await run(mode);
+for (const mode of ['prior-attempt', 'missing-source-model', 'wrong-submitted',
+  'missing-submitted', 'correct', 'delayed-native-send', 'auto-medium',
+  'missing-model-option', 'unknown-power', 'model-changed-draft']) await run(mode);

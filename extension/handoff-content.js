@@ -17,6 +17,7 @@
   document.getElementById('hstry-continue-chat')?.remove();
   document.getElementById('hstry-open-continuation')?.remove();
 
+  const REQUIRED_HANDOFF_MODEL = '6 Extra High';
   const RETRY_KEY = 'hstry.takeover.retryAfterReload';
   const INTENT_KEY = 'hstry.takeover.sourceIntent';
   // A source action, not merely arriving at a new-chat landing, authorizes
@@ -353,8 +354,8 @@
     const requestedSource = location.href;
     const modelButton = document.querySelector('button[aria-label="Select ChatGPT model"]');
     const sourceModel = comparableText(modelButton?.innerText || modelButton?.textContent);
-    const modelLabel = sourceModel.length <= 80 ? sourceModel : '';
-    if (!modelLabel || modelButton?.disabled) {
+    const modelLabel = REQUIRED_HANDOFF_MODEL;
+    if (!sourceModel || sourceModel.length > 80 || modelButton?.disabled) {
       fallbackBanner('HSTRY paused: select the required ChatGPT model before continuing.');
       return;
     }
@@ -520,6 +521,101 @@
     const picker = document.querySelector('button[aria-label="Select ChatGPT model"]');
     return !!picker && !picker.disabled &&
       comparableText(picker.innerText || picker.textContent) === label;
+  }
+
+  // A source chat may use Medium; select Extra High in its child before Send.
+  async function ensureHandoffModel(intent, editor) {
+    if (intent.modelLabel !== REQUIRED_HANDOFF_MODEL) {
+      throw new Error('Legacy handoff model is unverified; do not send automatically');
+    }
+    if (matchesSourceModel(REQUIRED_HANDOFF_MODEL)) return;
+    const originalDraft = composerText(editor);
+    const active = el => !!el && !el.closest('[inert],[hidden],[aria-hidden="true"]') &&
+      el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+    const visible = selector => [...document.querySelectorAll(selector)].filter(active);
+    const exactlyOne = selector => {
+      const elements = visible(selector);
+      if (elements.length !== 1 || elements[0].disabled ||
+          elements[0].getAttribute('aria-disabled') === 'true') {
+        throw new Error('Required ChatGPT model control is unavailable');
+      }
+      return elements[0];
+    };
+    const check = () => {
+      const current = readSourceIntent();
+      if (current?.token !== intent.token || current.sourceUrl !== intent.sourceUrl ||
+          !onHandoffLanding(new URL(intent.landingUrl).pathname) ||
+          editableElement() !== editor || composerText(editor) !== originalDraft ||
+          hasUnsentAttachments()) {
+        throw new Error('Destination changed during automatic model selection');
+      }
+    };
+    let opened = false;
+    try {
+      check();
+      const picker = exactlyOne('button[aria-label="Select ChatGPT model"]');
+      if (picker.getAttribute('aria-expanded') !== 'true') {
+        picker.click();
+        opened = true;
+        await pause(180);
+      }
+      check();
+      if (!visible('[role="menuitemradio"]').length) {
+        exactlyOne('[role="menuitem"][aria-label="Select model"]').click();
+        await pause(180);
+        check();
+      }
+      const six = visible('[role="menuitemradio"]')
+        .filter(el => comparableText(el.innerText || el.textContent) === 'GPT-6');
+      if (six.length !== 1 || six[0].disabled) {
+        throw new Error('Exactly one GPT-6 option is required');
+      }
+      six[0].click();
+      await pause(180);
+      let verifiedPower = false;
+      for (let i = 0; i < 5; i++) {
+        check();
+        const control = exactlyOne('[aria-label="Power"][data-reasoning-slider]');
+        const slider = control.querySelector('[role="slider"]');
+        const value = Number(slider?.getAttribute('aria-valuenow'));
+        const max = Number(slider?.getAttribute('aria-valuemax'));
+        const description = (control.getAttribute('aria-describedby') || '')
+          .split(' ').map(id => document.getElementById(id)?.textContent || '').join(' ');
+        if (!Number.isInteger(value) || value < 0 || value > 4 || ![3, 4].includes(max)) {
+          throw new Error('Unknown ChatGPT reasoning power');
+        }
+        if (value === 3) {
+          if (!/^Extra High,\s*4 of [45]\./.test(description)) {
+            throw new Error('Extra High reasoning is not verified');
+          }
+          verifiedPower = true;
+          break;
+        }
+        const key = value > 3 ? 'ArrowLeft' : 'ArrowRight';
+        control.dispatchEvent(new KeyboardEvent('keydown',
+          { key, code: key, bubbles: true, cancelable: true }));
+        await pause(120);
+      }
+      if (!verifiedPower) throw new Error('Extra High reasoning could not be verified');
+      if (picker.getAttribute('aria-expanded') === 'true') {
+        exactlyOne('[role="menu"]').dispatchEvent(new KeyboardEvent('keydown',
+          { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+        await pause(180);
+      }
+      check();
+      if (!matchesSourceModel(REQUIRED_HANDOFF_MODEL)) {
+        throw new Error('GPT-6 Extra High was not selected');
+      }
+    } catch (error) {
+      if (opened) {
+        try {
+          const menus = visible('[role="menu"]');
+          if (menus.length === 1) menus[0].dispatchEvent(new KeyboardEvent('keydown',
+            { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+        } catch { /* Preserve the draft and fail before Send. */ }
+      }
+      throw error;
+    }
   }
 
   function enterPrompt(el, prompt) {
@@ -693,6 +789,7 @@
       if (hasUnsentAttachments() || (!prepared && hasUnsentComposer())) {
         throw new Error('Destination composer contains an existing draft; continuation paused');
       }
+      await ensureHandoffModel(intent, editor);
       if (!prepared && !enterPrompt(editor, prompt)) {
         throw new Error('ChatGPT did not accept the takeover text');
       }
