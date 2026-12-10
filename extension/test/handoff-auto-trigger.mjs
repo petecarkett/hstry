@@ -6,7 +6,7 @@ const script = readFileSync(new URL('../handoff-content.js', import.meta.url), '
 const warning = "You've reached the maximum length for this conversation. You can keep talking by starting a new chat.";
 const path = '/g/g-p-6818bc97551c8191865a07d09f7b3678-1hood/c/6add53d9-4c88-83ed-a57d-6a602a257293';
 
-function mount(initialWarning, previous = null, active = false, draft = '', screenText = warning, hasNative = true, precedingText = '', unrelatedEditorText = '', hasAttachment = false, retryRecord = null, hangStart = false, statusRecord = null, sourceModelLabel = '') {
+function mount(initialWarning, previous = null, active = false, draft = '', screenText = warning, hasNative = true, precedingText = '', unrelatedEditorText = '', hasAttachment = false, retryRecord = null, hangStart = false, statusRecord = null, sourceModelLabel = '6 Extra High') {
   let visible = active;
   let focused = active;
   let reachedLimit = initialWarning;
@@ -25,6 +25,7 @@ function mount(initialWarning, previous = null, active = false, draft = '', scre
   let nextTimer = 0;
   let observer;
   let observing = false;
+  let notice = null;
   const panel = {
     get textContent() { return screenText; },
     get innerText() { return screenText.replace('errorStart', 'error\nStart'); },
@@ -40,11 +41,13 @@ function mount(initialWarning, previous = null, active = false, draft = '', scre
       append(element) {
         if (element.id === 'hstry-continue-chat') button = element;
         if (element.id === 'hstry-open-continuation') continuationButton = element;
+        if (element.id === 'hstry-takeover-feedback') notice = element;
       } },
     get visibilityState() { return visible ? 'visible' : 'hidden'; },
     hasFocus: () => focused,
     getElementById(id) { return id === 'hstry-continue-chat' ? button :
-      id === 'hstry-open-continuation' ? continuationButton : null; },
+      id === 'hstry-open-continuation' ? continuationButton :
+      id === 'hstry-takeover-feedback' ? notice : null; },
     querySelector: query => query === 'button[aria-label="Select ChatGPT model"]'
       ? (sourceModelLabel ? { innerText: sourceModelLabel, disabled: false } : null)
       : hasAttachment ? {} : null,
@@ -66,11 +69,15 @@ function mount(initialWarning, previous = null, active = false, draft = '', scre
     },
     createElement() {
       return {
-        style: {}, disabled: false, setAttribute() {},
+        style: {}, dataset: {}, disabled: false, setAttribute() {},
+        querySelector() { return null; },
+        replaceChildren(...nodes) { this.children = nodes; this.textContent = nodes.map(node => node.textContent).join(''); },
+        remove() { if (notice === this) notice = null; },
         addEventListener(type, handler) {
           if (type === 'click') {
             if (this.id === 'hstry-open-continuation') continuationClick = handler;
-            else clickButton = handler;
+            else if (this.id === 'hstry-continue-chat') clickButton = handler;
+            else this.onClick = handler;
           }
         },
       };
@@ -119,7 +126,7 @@ function mount(initialWarning, previous = null, active = false, draft = '', scre
     clearTimeout(id) { timers.delete(id); },
     setInterval() { return 1; }, clearInterval() {},
     MutationObserver: class {
-      constructor(callback) { observer = callback; }
+      constructor(callback) { observer ||= callback; }
       observe() { observing = true; }
       disconnect() { observing = false; }
     },
@@ -138,6 +145,7 @@ function mount(initialWarning, previous = null, active = false, draft = '', scre
     allowRecovery() { confirmRecovery = true; },
     get confirmationCount() { return confirmationCount; },
     get sourceIntent() { return storage.get('hstry.takeover.sourceIntent'); },
+    get notice() { return notice; },
     get continuationButton() { return continuationButton; },
     clickContinuation() { continuationClick?.(); },
     get assignedUrl() { return assignedUrl; },
@@ -197,6 +205,31 @@ modelScoped.manualClick();
 await tick();
 assert.equal(JSON.parse(modelScoped.sourceIntent).modelLabel, '6 Extra High',
   'source model must be retained for safe continuation selection');
+
+const missingModel = mount(true, null, false, '', warning, true, '', '', false,
+  null, false, null, '');
+missingModel.flush();
+await tick();
+missingModel.manualClick();
+await tick();
+assert.equal(missingModel.sent.length, 0, 'missing source model must not start a handoff');
+assert.equal(missingModel.assignedUrl, null, 'missing model cannot create a destination');
+assert.match(missingModel.notice?.textContent || '', /select the required ChatGPT model/i);
+missingModel.notice.children[1].onClick({ stopPropagation() {} });
+assert.equal(missingModel.notice, null, 'notice must be dismissible');
+missingModel.manualClick();
+await tick();
+assert.equal(missingModel.notice, null, 'dismissed identical warning must not reappear');
+
+const expiringNotice = mount(true, null, false, '', warning, true, '', '', false,
+  null, false, null, '');
+expiringNotice.flush();
+await tick();
+expiringNotice.manualClick();
+await tick();
+assert.ok(expiringNotice.notice, 'safety warning is shown');
+expiringNotice.flush();
+assert.equal(expiringNotice.notice, null, 'notice must expire without user input');
 
 const terminal = mount(true, null, true, '', 'Unknown error Start new chat');
 terminal.flush();
