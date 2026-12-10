@@ -6,7 +6,7 @@ const script = readFileSync(new URL('../handoff-content.js', import.meta.url), '
 const warning = "You've reached the maximum length for this conversation. You can keep talking by starting a new chat.";
 const path = '/g/g-p-6818bc97551c8191865a07d09f7b3678-1hood/c/6add53d9-4c88-83ed-a57d-6a602a257293';
 
-function mount(initialWarning, previous = null, active = false, draft = '', screenText = warning, hasNative = true, precedingText = '', unrelatedEditorText = '', hasAttachment = false, retryRecord = null, hangStart = false, statusRecord = null) {
+function mount(initialWarning, previous = null, active = false, draft = '', screenText = warning, hasNative = true, precedingText = '', unrelatedEditorText = '', hasAttachment = false, retryRecord = null, hangStart = false, statusRecord = null, sourceModelLabel = '') {
   let visible = active;
   let focused = active;
   let reachedLimit = initialWarning;
@@ -45,7 +45,9 @@ function mount(initialWarning, previous = null, active = false, draft = '', scre
     hasFocus: () => focused,
     getElementById(id) { return id === 'hstry-continue-chat' ? button :
       id === 'hstry-open-continuation' ? continuationButton : null; },
-    querySelector: () => hasAttachment ? {} : null,
+    querySelector: query => query === 'button[aria-label="Select ChatGPT model"]'
+      ? (sourceModelLabel ? { innerText: sourceModelLabel, disabled: false } : null)
+      : hasAttachment ? {} : null,
     querySelectorAll(query) {
       if (query === 'button, a') return hasNative ? [native] : [];
       if (query === 'input[type="file"]') return hasAttachment ? [{ files: [{}] }] : [];
@@ -187,6 +189,14 @@ assert.equal(JSON.parse(existing.sourceIntent).sourceUrl, 'https://chatgpt.com' 
 assert.equal(JSON.parse(existing.sourceIntent).token,
   'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
   'destination poll must be bound to the source-initiated token');
+
+const modelScoped = mount(true, null, false, '', warning, true, '', '', false, null, false, null, '6 Extra High');
+modelScoped.flush();
+await tick();
+modelScoped.manualClick();
+await tick();
+assert.equal(JSON.parse(modelScoped.sourceIntent).modelLabel, '6 Extra High',
+  'source model must be retained for safe continuation selection');
 
 const terminal = mount(true, null, true, '', 'Unknown error Start new chat');
 terminal.flush();

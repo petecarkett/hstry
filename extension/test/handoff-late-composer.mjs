@@ -20,6 +20,8 @@ let doneAttempts = 0;
 let bannerCount = 0;
 const bannerMessages = [];
 let editorValue = '';
+let sendReady = true;
+let modelReady = true;
 let firstUserText = '';
 let restoreStaleDraftAfterInsert = false;
 let releaseFirstPoll;
@@ -41,6 +43,7 @@ const sendButton = {
   disabled: false,
   getBoundingClientRect: () => ({ width: 42, height: 42 }),
   click: () => {
+    assert.ok(Number.isFinite(sourceIntent?.sendAttemptedAt), 'send attempt persisted before click');
     composerSends++;
     firstUserText = mode === 'wrong-submitted' ? wrongPrompt : mode === 'missing-submitted' ? '' : editorValue;
     editorValue = '';
@@ -51,12 +54,14 @@ const context = {
   document: {
     body: { textContent: '', append(element) { bannerMessages.push(element.textContent); } },
     getElementById: () => null,
-    querySelector: selector => selector.includes('data-user-message-bubble') && firstUserText
-      ? { innerText: firstUserText } : null,
+    querySelector: selector => selector === 'button[aria-label="Select ChatGPT model"]'
+      ? { disabled: !modelReady, innerText: modelReady ? '6 Extra High' : 'GPT-6.2' }
+      : selector.includes('data-user-message-bubble') && firstUserText
+        ? { innerText: firstUserText } : null,
     querySelectorAll: selector => {
       if (selector.startsWith('#prompt-textarea') && selector.includes('[contenteditable="true"][data-composer-markdown]')) return ready ? [editor] : [];
       if (selector.startsWith('button[data-testid="send-button"]')) {
-        return editorValue ? [sendButton] : [];
+        return editorValue && sendReady ? [sendButton] : [];
       }
       return [];
     },
@@ -79,6 +84,7 @@ const context = {
   sessionStorage: {
     getItem: key => key === 'hstry.takeover.sourceIntent' && sourceIntent
       ? JSON.stringify(sourceIntent) : null,
+    setItem(key, value) { if (key === 'hstry.takeover.sourceIntent') sourceIntent = JSON.parse(value); },
     removeItem(key) { if (key === 'hstry.takeover.sourceIntent') sourceIntent = null; },
   },
   HTMLTextAreaElement: class TextArea {},
@@ -148,6 +154,22 @@ await settle();
 assert.deepEqual(sent, [], 'unrelated new chat must not poll or consume another source');
 sourceIntent = { token: intentToken, sourceUrl, landingUrl: 'https://chatgpt.com/',
   at: Date.now() };
+if (mode === 'delayed-native-send') sourceIntent.modelLabel = '6 Extra High';
+if (mode === 'prior-attempt') {
+  ready = true;
+  sourceIntent.sendAttemptedAt = Date.now() - 1000;
+  pollTick();
+  await settle();
+  releaseFirstPoll();
+  await settle();
+  for (let i = 0; i < 8; i++) { observerCallback(); flushTimers(); await settle(); }
+  assert.equal(composerSends, 0, 'unknown previous click must never be replayed');
+  assert.equal(editorValue, '', 'no new draft inserted after attempted submission');
+  assert.equal(doneAttempts, 0, 'completion cannot be invented without a first user turn');
+  assert.ok(bannerMessages.some(text => /do not resend automatically/i.test(text)),
+    'an attempted send must receive explicit fail-closed feedback');
+  return;
+}
 pollTick();
 await settle();
 assert.deepEqual(sent, ['HSTRY_TAKEOVER_POLL']);
@@ -195,18 +217,43 @@ assert.equal(composerSends, 0, 'restored stale draft must never be sent');
 assert.equal(editorValue, 'Restored draft from another chat');
 assert.equal(finished, false, 'do not acknowledge a stale editor submission');
 editorValue = '';
+if (mode === 'delayed-native-send') sendReady = false;
 observerCallback();
 await settle();
 flushTimers();
 await settle();
+if (mode === 'delayed-native-send') {
+  for (let i = 0; i < 25; i++) { flushTimers(); await settle(); }
+  assert.equal(composerSends, 0, 'disabled Send must never be clicked');
+  assert.ok(editorValue, 'prepared continuation stays in composer');
+  sendReady = true;
+  modelReady = false;
+  observerCallback();
+  for (let i = 0; i < 7; i++) { flushTimers(); await settle(); }
+  assert.equal(composerSends, 0, 'wrong model blocks Send even when native button is enabled');
+  modelReady = true;
+  observerCallback();
+  for (let i = 0; i < 5; i++) { flushTimers(); await settle(); }
+}
 assert.equal(editorValue, '', 'native submit clears the input');
 assert.equal(composerSends, 1);
-if (mode !== 'correct') {
+if (!['correct', 'delayed-native-send'].includes(mode)) {
   for (let i = 0; i < 45; i++) { flushTimers(); await settle(); }
   assert.equal(doneAttempts, 0, 'wrong or missing first user message must not receive DONE: ' + mode);
   assert.equal(finished, false);
   assert.equal(composerSends, 1, 'uncertain native submission must not be replayed');
   assert.ok(bannerMessages.some(text => /do not (?:resend|send)/i.test(text)));
+  return;
+}
+if (mode === 'delayed-native-send') {
+  for (let i = 0; i < 4; i++) { flushTimers(); await settle(); }
+  assert.equal(composerSends, 1, 'readiness recovery sends exactly once');
+  assert.equal(doneAttempts, 2, 'completion still needs the native receipt');
+  assert.equal(finished, true, 'correct native first message finalises receipt');
+  observerCallback();
+  flushTimers();
+  await settle();
+  assert.equal(composerSends, 1, 'later DOM changes never resend');
   return;
 }
 assert.equal(finished, false, 'a pending receipt must not be marked complete');
@@ -229,4 +276,4 @@ assert.equal(composerSends, 1, 'subsequent mutations must not submit twice');
 console.log('PASS late composer recovers the original pending handoff exactly once');
 
 }
-for (const mode of ['wrong-submitted', 'missing-submitted', 'correct']) await run(mode);
+for (const mode of ['prior-attempt', 'wrong-submitted', 'missing-submitted', 'correct', 'delayed-native-send']) await run(mode);
