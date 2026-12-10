@@ -19,6 +19,7 @@ let finished = false;
 let doneAttempts = 0;
 let bannerCount = 0;
 const bannerMessages = [];
+let activeBanner = null;
 let editorValue = '';
 let sendReady = true;
 let modelReady = true;
@@ -52,8 +53,8 @@ const sendButton = {
 };
 const context = {
   document: {
-    body: { textContent: '', append(element) { bannerMessages.push(element.textContent); } },
-    getElementById: () => null,
+    body: { textContent: '', append(element) { if (element.id === 'hstry-takeover-feedback') activeBanner = element; } },
+    getElementById: id => id === 'hstry-takeover-feedback' ? activeBanner : null,
     querySelector: selector => selector === 'button[aria-label="Select ChatGPT model"]'
       ? { disabled: !modelReady, innerText: modelReady ? '6 Extra High' : 'GPT-6.2' }
       : selector.includes('data-user-message-bubble') && firstUserText
@@ -65,7 +66,18 @@ const context = {
       }
       return [];
     },
-    createElement: () => { bannerCount++; return { setAttribute() {}, style: {}, textContent: '' }; },
+    createElement: tag => {
+      if (tag === 'div') bannerCount++;
+      return { dataset: {}, setAttribute() {}, style: {}, textContent: '',
+        querySelector() { return null; },
+        addEventListener() {},
+        replaceChildren(...nodes) {
+          this.textContent = nodes.map(node => node.textContent).join('');
+          bannerMessages.push(this.textContent);
+        },
+        remove() { if (activeBanner === this) activeBanner = null; },
+      };
+    },
     addEventListener() {},
     createRange: () => ({ selectNodeContents() {} }),
     execCommand: (cmd, _ui, text) => {
@@ -99,7 +111,7 @@ const context = {
   setInterval: callback => { pollTick = callback; return 99; },
   clearInterval: id => { if (id === 99) pollCancelled = true; },
   MutationObserver: class {
-    constructor(cb) { observerCallback = cb; }
+    constructor(cb) { observerCallback ||= cb; }
     observe() {}
     disconnect() {}
   },
@@ -153,7 +165,8 @@ const flushTimers = () => {
 await settle();
 assert.deepEqual(sent, [], 'unrelated new chat must not poll or consume another source');
 sourceIntent = { token: intentToken, sourceUrl, landingUrl: 'https://chatgpt.com/',
-  at: Date.now() };
+  at: Date.now(), modelLabel: '6 Extra High' };
+if (mode === 'missing-source-model') delete sourceIntent.modelLabel;
 if (mode === 'delayed-native-send') sourceIntent.modelLabel = '6 Extra High';
 if (mode === 'prior-attempt') {
   ready = true;
@@ -222,6 +235,13 @@ observerCallback();
 await settle();
 flushTimers();
 await settle();
+if (mode === 'missing-source-model') {
+  for (let i = 0; i < 8; i++) { flushTimers(); await settle(); }
+  assert.equal(composerSends, 0, 'legacy intent without model proof must not send');
+  assert.ok(editorValue, 'unverified-model draft stays preserved');
+  assert.equal(doneAttempts, 0, 'missing model cannot complete a receipt');
+  return;
+}
 if (mode === 'delayed-native-send') {
   for (let i = 0; i < 25; i++) { flushTimers(); await settle(); }
   assert.equal(composerSends, 0, 'disabled Send must never be clicked');
@@ -265,7 +285,8 @@ assert.deepEqual(sent, ['HSTRY_TAKEOVER_POLL', 'HSTRY_TAKEOVER_POLL',
   'HSTRY_TAKEOVER_POLL', 'HSTRY_TAKEOVER_POLL',
   'HSTRY_TAKEOVER_DONE', 'HSTRY_TAKEOVER_DONE'],
   'wrong-project navigation must not consume a poll or lose the pending handoff');
-assert.equal(bannerCount, 2, 'both unsafe drafts show feedback without submitting');
+assert.equal(bannerCount, 1, 'unsafe feedback reuses one dismissible notice');
+assert.equal(bannerMessages.length, 1, 'repeated unsafe feedback is deduplicated without submitting');
 assert(bannerMessages.every(text => text.includes('Do not send') && !text.includes('press Send')),
   'an unsafe draft must not invite the user to manually send the wrong source');
 
@@ -276,4 +297,4 @@ assert.equal(composerSends, 1, 'subsequent mutations must not submit twice');
 console.log('PASS late composer recovers the original pending handoff exactly once');
 
 }
-for (const mode of ['prior-attempt', 'wrong-submitted', 'missing-submitted', 'correct', 'delayed-native-send']) await run(mode);
+for (const mode of ['prior-attempt', 'missing-source-model', 'wrong-submitted', 'missing-submitted', 'correct', 'delayed-native-send']) await run(mode);

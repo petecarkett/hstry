@@ -354,6 +354,10 @@
     const modelButton = document.querySelector('button[aria-label="Select ChatGPT model"]');
     const sourceModel = comparableText(modelButton?.innerText || modelButton?.textContent);
     const modelLabel = sourceModel.length <= 80 ? sourceModel : '';
+    if (!modelLabel || modelButton?.disabled) {
+      fallbackBanner('HSTRY paused: select the required ChatGPT model before continuing.');
+      return;
+    }
     const attempt = ++startAttempt;
     btn.disabled = true;
     btn.textContent = 'Opening continuation...';
@@ -512,7 +516,7 @@
   const comparableText = value => String(value || '').replace(/\s+/g, ' ').trim();
 
   function matchesSourceModel(label) {
-    if (!label) return true;
+    if (!label) return false;
     const picker = document.querySelector('button[aria-label="Select ChatGPT model"]');
     return !!picker && !picker.disabled &&
       comparableText(picker.innerText || picker.textContent) === label;
@@ -546,16 +550,52 @@
     return [...candidates].find(b => !b.disabled && b.getBoundingClientRect().width > 0) || null;
   }
 
+  function installHstryNoticeControls(){
+ const key='__hstryNoticeControlsV1',id='hstry-takeover-feedback';
+ if(globalThis[key])return {installed:true,alreadyInstalled:true,noticePresent:!!document.getElementById(id)};
+ const state={identity:null,dismissed:null,timer:null,url:location.href};
+ const identityFor=text=>{
+  let intent='';try{intent=JSON.parse(sessionStorage.getItem('hstry.takeover.sourceIntent')||'null')?.token||''}catch{}
+  return JSON.stringify([location.href,text,intent]);
+ };
+ const dismiss=(banner,identity)=>{if(state.identity===identity)state.dismissed=identity;clearTimeout(state.timer);banner?.remove()};
+ const show=value=>{
+  const text=typeof value==='string'?value.trim():'';if(!text)return;
+  let banner=document.getElementById(id);const identity=identityFor(text);
+  if(state.dismissed===identity){banner?.remove();return}
+  if(banner?.dataset.hstryNoticeUi==='1'&&state.identity===identity)return;
+  state.identity=identity;state.dismissed=null;state.url=location.href;clearTimeout(state.timer);
+  if(!banner){banner=document.createElement('div');banner.id=id;document.body.append(banner)}
+  const existingAt=Number(banner.dataset.hstryNoticeCreatedAt);
+  const existingText=(banner.querySelector('[data-hstry-notice-message]')?.textContent||banner.textContent||'').trim();
+  const createdAt=existingText===text&&Number.isFinite(existingAt)&&existingAt>0?existingAt:Date.now();
+  banner.dataset.hstryNoticeUi='1';banner.dataset.hstryNoticeCreatedAt=String(createdAt);banner.dataset.hstryNoticeUrl=location.href;
+  banner.setAttribute('role','status');banner.setAttribute('aria-live','polite');
+  banner.style.cssText='position:fixed;right:16px;top:76px;bottom:auto;z-index:999999;box-sizing:border-box;max-width:min(340px,calc(100vw - 32px));padding:12px 44px 12px 14px;background:#274735;color:#fff;border-radius:12px;box-shadow:0 4px 20px #0004;font:14px/1.45 sans-serif';
+  const message=document.createElement('span');message.dataset.hstryNoticeMessage='true';message.textContent=text;message.style.cssText='display:block;max-height:9em;overflow:auto;overflow-wrap:anywhere';
+  const close=document.createElement('button');close.type='button';close.textContent='×';close.setAttribute('aria-label','Dismiss HSTRY notice');close.title='Dismiss notice';
+  close.style.cssText='position:absolute;right:8px;top:8px;width:28px;height:28px;display:grid;place-items:center;padding:0;border:1px solid #ffffff66;border-radius:6px;background:transparent;color:#fff;font:22px/1 sans-serif;cursor:pointer';
+  close.addEventListener('click',event=>{event.stopPropagation();dismiss(banner,identity)});
+  banner.replaceChildren(message,close);
+  const remaining=Math.max(0,20000-(Date.now()-createdAt));
+  state.timer=setTimeout(()=>dismiss(banner,identity),remaining);
+ };
+ const upgrade=()=>{
+  const banner=document.getElementById(id);if(!banner)return;
+  if(banner.dataset.hstryNoticeUrl&&banner.dataset.hstryNoticeUrl!==location.href){dismiss(banner,state.identity);return}
+  if(banner.dataset.hstryNoticeUi==='1')return;
+  show(banner.textContent||'');
+ };
+ const observer=new MutationObserver(upgrade);observer.observe(document.body,{childList:true});
+ const onRoute=()=>{if(state.url!==location.href){const b=document.getElementById(id);if(b)dismiss(b,state.identity);state.url=location.href}};
+ addEventListener('popstate',onRoute);addEventListener('hashchange',onRoute);
+ globalThis[key]={show,version:1};upgrade();
+ return {installed:true,noticePresent:!!document.getElementById(id),expiresAfterSeconds:20,routeScoped:true};
+}
+
   function fallbackBanner(text) {
-    if (document.getElementById('hstry-takeover-feedback')) return;
-    const b = document.createElement('div');
-    b.id = 'hstry-takeover-feedback';
-    b.setAttribute('role', 'status');
-    b.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:999999;'+
-      'max-width:340px;padding:14px;background:#274735;color:#fff;'+
-      'border-radius:12px;box-shadow:0 4px 20px #0004;font:14px sans-serif';
-    b.textContent = text;
-    document.body.append(b);
+    installHstryNoticeControls();
+    globalThis.__hstryNoticeControlsV1.show(text);
   }
 
   function onHandoffLanding(landingPath) {
