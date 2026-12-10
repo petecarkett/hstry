@@ -204,7 +204,18 @@ await tick();
 modelScoped.manualClick();
 await tick();
 assert.equal(JSON.parse(modelScoped.sourceIntent).modelLabel, '6 Extra High',
-  'source model must be retained for safe continuation selection');
+  'destination model must be pinned to Extra High');
+
+const mediumSource = mount(true, null, false, '', warning, true, '', '',
+  false, null, false, null, '6 Medium');
+mediumSource.flush();
+await tick();
+mediumSource.manualClick();
+await tick();
+assert.equal(mediumSource.sent.length, 1,
+  'a Medium source still starts one original handoff');
+assert.equal(JSON.parse(mediumSource.sourceIntent).modelLabel, '6 Extra High',
+  'a Medium source must require Extra High automatically in its child');
 
 const missingModel = mount(true, null, false, '', warning, true, '', '', false,
   null, false, null, '');
