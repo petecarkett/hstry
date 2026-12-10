@@ -325,11 +325,14 @@
       'No verified destination URL is stored. HSTRY will not guess or create a duplicate.';
   }
 
+  function hasUnsentAttachments() {
+    return [...document.querySelectorAll('input[type="file"]')].some(input => input.files?.length) ||
+      !!document.querySelector?.('[aria-label="Remove attachment"], [data-testid="attachment-preview"]');
+  }
+
   function hasUnsentComposer() {
     const editor = editableElement();
-    return !!(editor?.value || editor?.textContent || '').trim() ||
-      [...document.querySelectorAll('input[type="file"]')].some(input => input.files?.length) ||
-      !!document.querySelector?.('[aria-label="Remove attachment"], [data-testid="attachment-preview"]');
+    return !!(editor?.value || editor?.textContent || '').trim() || hasUnsentAttachments();
   }
 
   async function startTakeover(btn, automatic = false, recoverOrphan = false) {
@@ -348,6 +351,9 @@
     }
     const sourcePath = location.pathname;
     const requestedSource = location.href;
+    const modelButton = document.querySelector('button[aria-label="Select ChatGPT model"]');
+    const sourceModel = comparableText(modelButton?.innerText || modelButton?.textContent);
+    const modelLabel = sourceModel.length <= 80 ? sourceModel : '';
     const attempt = ++startAttempt;
     btn.disabled = true;
     btn.textContent = 'Opening continuation...';
@@ -391,6 +397,7 @@
         sessionStorage.setItem(INTENT_KEY, JSON.stringify({
           token: result.intentToken, sourceUrl: result.sourceUrl,
           landingUrl: expected, at: result.intentCreatedAt ?? Date.now(),
+          ...(modelLabel ? { modelLabel } : {}),
         }));
         btn.disabled = true;
         btn.textContent = 'Continuing in this tab';
@@ -504,6 +511,13 @@
     ? el.value : el.innerText ?? el.textContent ?? '';
   const comparableText = value => String(value || '').replace(/\s+/g, ' ').trim();
 
+  function matchesSourceModel(label) {
+    if (!label) return true;
+    const picker = document.querySelector('button[aria-label="Select ChatGPT model"]');
+    return !!picker && !picker.disabled &&
+      comparableText(picker.innerText || picker.textContent) === label;
+  }
+
   function enterPrompt(el, prompt) {
     el.focus();
     if (el instanceof HTMLTextAreaElement) {
@@ -603,6 +617,12 @@
       fallbackBanner('HSTRY blocked a continuation from an unrelated conversation.');
       return;
     }
+    // A click may have reached ChatGPT even if the page never navigated.
+    // Resume receipt verification, but never click Send a second time.
+    if (intent.sendAttemptedAt) {
+      fallbackBanner('HSTRY cannot verify an earlier Send. Inspect the destination; do not resend automatically.');
+      return;
+    }
     // A worker response can arrive after an SPA navigation to another project.
     if (!onHandoffLanding(result.landingPath)) {
       resumeWhenComposerReady = true;
@@ -628,26 +648,41 @@
       }
       resumeWhenComposerReady = false;
       if (!onHandoffLanding(result.landingPath)) throw new Error('Destination project changed before composing');
-      if (comparableText(composerText(editor)) || hasUnsentComposer()) {
+      const prepared = intent.preparedBy === version && intent.preparedFor === intent.token &&
+        comparableText(composerText(editor)) === expectedPrompt;
+      if (hasUnsentAttachments() || (!prepared && hasUnsentComposer())) {
         throw new Error('Destination composer contains an existing draft; continuation paused');
       }
-      if (!enterPrompt(editor, prompt)) throw new Error('ChatGPT did not accept the takeover text');
-      // ChatGPT can restore a previous draft as its editor hydrates. Let its
-      // native state settle before checking the *whole* intended instruction.
+      if (!prepared && !enterPrompt(editor, prompt)) {
+        throw new Error('ChatGPT did not accept the takeover text');
+      }
+      // React/ProseMirror can restore another draft after insertion.
       await pause(350);
       if (!onHandoffLanding(result.landingPath) || editableElement() !== editor ||
-          comparableText(composerText(editor)) !== comparableText(prompt)) {
+          comparableText(composerText(editor)) !== expectedPrompt) {
         throw new Error('Destination composer changed the continuation; nothing was sent');
       }
-      // Wait for ChatGPT to enable its native send control.
+      if (!prepared) {
+        const current = readSourceIntent();
+        if (current?.token !== intent.token) throw new Error('Source intent changed before preparing Send');
+        // This is the existing source intent, not a second handoff store.
+        sessionStorage.setItem(INTENT_KEY, JSON.stringify({
+          ...current, preparedBy: version, preparedFor: intent.token,
+        }));
+      }
+      // A background project landing can enable Send minutes after the
+      // composer appears. Wait only within the original 30-minute intent TTL.
       let button;
-      for (let i = 0; i < 20; i++) {
-        if (!onHandoffLanding(result.landingPath)) throw new Error('Destination project changed before sending');
-        button = sendButton();
+      while (readSourceIntent()?.token === intent.token) {
+        if (!onHandoffLanding(result.landingPath) || editableElement() !== editor ||
+            comparableText(composerText(editor)) !== expectedPrompt || hasUnsentAttachments()) {
+          throw new Error('Destination composer changed the continuation; nothing was sent');
+        }
+        button = matchesSourceModel(intent.modelLabel) ? sendButton() : null;
         if (button) break;
         await pause(250);
       }
-      if (!button) throw new Error('Takeover text is ready; send it manually');
+      if (!button) throw new Error('HSTRY kept the draft but ChatGPT never enabled Send before the intent expired');
       const currentIntent = readSourceIntent();
       if (currentIntent?.token !== intent.token || currentIntent?.sourceUrl !== intent.sourceUrl) {
         fallbackBanner('HSTRY blocked: the source intent changed before Send. Nothing was submitted.');
@@ -658,6 +693,14 @@
           (editor.closest?.('form') && editor.closest('form') !== button.closest?.('form'))) {
         throw new Error('Destination composer changed the continuation; nothing was sent');
       }
+      if (!matchesSourceModel(intent.modelLabel)) {
+        throw new Error('Selected ChatGPT model changed before Send; nothing was sent');
+      }
+      // Persist the *attempt* before the native click. After a crash or
+      // reload, receipt reconciliation can run but sending cannot repeat.
+      sessionStorage.setItem(INTENT_KEY, JSON.stringify({
+        ...currentIntent, sendAttemptedAt: Date.now(),
+      }));
       const handoffSubmitAtMs = Date.now();
       if (newChatLanding) {
         firstSubmittedAtMs ??= handoffSubmitAtMs;
