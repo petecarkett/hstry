@@ -532,7 +532,8 @@
     if (intent.modelLabel !== REQUIRED_HANDOFF_MODEL) {
       throw new Error('Legacy handoff model is unverified; do not send automatically');
     }
-    if (matchesSourceModel(REQUIRED_HANDOFF_MODEL)) return;
+    // The first-chat picker can show a transient Extra High label. Re-select
+    // it through the native menu even when that label already matches.
     const originalDraft = composerText(editor);
     const active = el => !!el && !el.closest('[inert],[hidden],[aria-hidden="true"]') &&
       el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
