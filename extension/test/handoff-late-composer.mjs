@@ -297,12 +297,17 @@ if (!['missing-source-model', 'auto-medium', 'missing-model-option',
   restoreStaleDraftAfterInsert = true;
   observerCallback();
   await settle();
-  flushTimers(); // A delayed React draft restore races the native send control.
-  await settle();
+  // The native model menu now runs even if its initial label matches.
+  // Drain those awaited UI steps before asserting the draft-restore race.
+  for (let i = 0; i < 20 && editorValue !== 'Restored draft from another chat'; i++) {
+    flushTimers();
+    await settle();
+  }
   assert.equal(composerSends, 0, 'restored stale draft must never be sent');
   assert.equal(editorValue, 'Restored draft from another chat');
   assert.equal(finished, false, 'do not acknowledge a stale editor submission');
   editorValue = '';
+  pollTick(); // The worker's existing 800 ms poll resumes after draft recovery.
 }
 if (mode === 'delayed-native-send') sendReady = false;
 observerCallback();
@@ -344,7 +349,7 @@ if (mode === 'auto-medium') {
   return;
 }
 if (mode === 'delayed-native-send') {
-  for (let i = 0; i < 25; i++) { flushTimers(); await settle(); }
+  for (let i = 0; i < 40 && !editorValue; i++) { pollTick(); flushTimers(); await settle(); }
   assert.equal(composerSends, 0, 'disabled Send must never be clicked');
   assert.ok(editorValue, 'prepared continuation stays in composer');
   sendReady = true;
@@ -355,6 +360,13 @@ if (mode === 'delayed-native-send') {
   modelReady = true;
   observerCallback();
   for (let i = 0; i < 5; i++) { flushTimers(); await settle(); }
+}
+// Native picker interaction adds async checks before composer insertion.
+// Preserve the existing once-only Send and wrong-prompt receipt assertions.
+for (let i = 0; i < 25 && composerSends === 0; i++) {
+  pollTick(); // Simulate the existing 800 ms worker readiness retry.
+  flushTimers();
+  await settle();
 }
 assert.equal(editorValue, '', 'native submit clears the input');
 assert.equal(composerSends, 1);
