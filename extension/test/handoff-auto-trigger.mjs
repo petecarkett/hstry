@@ -6,7 +6,7 @@ const script = readFileSync(new URL('../handoff-content.js', import.meta.url), '
 const warning = "You've reached the maximum length for this conversation. You can keep talking by starting a new chat.";
 const path = '/g/g-p-6818bc97551c8191865a07d09f7b3678-1hood/c/6add53d9-4c88-83ed-a57d-6a602a257293';
 
-function mount(initialWarning, previous = null, active = false, draft = '', screenText = warning, hasNative = true, precedingText = '', unrelatedEditorText = '', hasAttachment = false, retryRecord = null, hangStart = false, statusRecord = null, sourceModelLabel = '6 Extra High') {
+function mount(initialWarning, previous = null, active = false, draft = '', screenText = warning, hasNative = true, precedingText = '', unrelatedEditorText = '', hasAttachment = false, retryRecord = null, hangStart = false, statusRecord = null, sourceModelLabel = '6 Extra High', hasAlert = true) {
   let visible = active;
   let focused = active;
   let reachedLimit = initialWarning;
@@ -31,6 +31,10 @@ function mount(initialWarning, previous = null, active = false, draft = '', scre
     get innerText() { return screenText.replace('errorStart', 'error\nStart'); },
     parentElement: null,
   };
+  const warningAlert = {
+    get textContent() { return screenText; },
+    getBoundingClientRect: () => ({ width: 450, height: 65 }),
+  };
   const native = {
     textContent: 'Start new chat',
     parentElement: panel,
@@ -53,6 +57,7 @@ function mount(initialWarning, previous = null, active = false, draft = '', scre
       : hasAttachment ? {} : null,
     querySelectorAll(query) {
       if (query === 'button, a') return hasNative ? [native] : [];
+      if (query === '[role="alert"]') return reachedLimit && hasAlert ? [warningAlert] : [];
       if (query === 'input[type="file"]') return hasAttachment ? [{ files: [{}] }] : [];
       if (query.startsWith('#prompt-textarea')) {
         const field = text => ({
@@ -241,6 +246,33 @@ await tick();
 assert.ok(expiringNotice.notice, 'safety warning is shown');
 expiringNotice.flush();
 assert.equal(expiringNotice.notice, null, 'notice must expire without user input');
+
+// ChatGPT's current limit banner is plain text, not a 'Start new chat' link.
+const bannerOnly = mount(true, null, true, '', warning, false);
+bannerOnly.flush();
+await tick();
+assert.ok(bannerOnly.button, 'plain-text limit banner must expose HSTRY');
+assert.equal(bannerOnly.sent.length, 1, 'foreground native limit auto-continues once');
+assert.equal(bannerOnly.sent[0].automatic, true);
+bannerOnly.redrawPanel();
+bannerOnly.flush();
+await tick();
+assert.equal(bannerOnly.sent.length, 1, 'banner rerender cannot duplicate START');
+const noWarningNoLink = mount(false, null, true, '', warning, false);
+noWarningNoLink.flush();
+await tick();
+assert.equal(noWarningNoLink.sent.length, 0, 'no visible limit cannot auto-continue');
+const inactiveBanner = mount(true, null, false, '', warning, false);
+inactiveBanner.flush();
+await tick();
+assert.ok(inactiveBanner.button, 'inactive full chat still offers manual recovery');
+assert.equal(inactiveBanner.sent.length, 0, 'background chat must not auto-start');
+const quotedWarning = mount(true, null, true, '', warning, false,
+  '', '', false, null, false, null, '6 Extra High', false);
+quotedWarning.flush();
+await tick();
+assert.equal(quotedWarning.button, null, 'quoted warning without native alert must not trigger');
+assert.equal(quotedWarning.sent.length, 0, 'quoted warning must not auto-start');
 
 const terminal = mount(true, null, true, '', 'Unknown error Start new chat');
 terminal.flush();

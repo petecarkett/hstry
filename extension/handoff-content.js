@@ -462,7 +462,11 @@
     if (!serverLimit && !WARNING.test(pageText) && !/unknown error/i.test(pageText)) return;
     const native = [...document.querySelectorAll('button, a')].find(node =>
       /start new chat/i.test(node.textContent || ''));
-    if (!native && !serverLimit) return;
+    // ChatGPT can show the terminal warning as an alert without any link.
+    const plainWarning = !native && [...document.querySelectorAll('[role="alert"]')].find(node =>
+      (node.textContent || '').length < 500 && WARNING.test(node.textContent || '') &&
+      node.getBoundingClientRect().height > 0);
+    if (!native && !serverLimit && !plainWarning) return;
     // Only generic terminal errors following a trusted submission may auto-continue.
     // Existing errors and programmatic submissions remain manual.
     // DOM textContent joins adjacent labels ('Unknown errorStart new chat').
@@ -471,7 +475,7 @@
       const text = node?.innerText || node?.textContent || '';
       return /\bunknown error\b/i.test(text) && /start new chat/i.test(text);
     };
-    let panel = native?.parentElement || null;
+    let panel = native?.parentElement || plainWarning || null;
     for (let i = 0; i < 5 && panel && !WARNING.test(panel.textContent || '') &&
         !terminalError(panel); i++) {
       panel = panel.parentElement;
