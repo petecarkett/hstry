@@ -394,6 +394,12 @@ flushTimers();
 await settle();
 assert.equal(finished, true);
 assert.equal(composerSends, 1, 'receipt retry never resends the native prompt');
+if (mode === 'correct') {
+  assert.equal(modelClicks, 2,
+    'both the restored-draft retry and final Send must reselect GPT-6 natively');
+  assert.equal(modelSelected, true, 'GPT-6 was selected through the native menu');
+  assert.equal(reasoningPower, 3, 'Extra High was verified before Send');
+}
 assert.deepEqual(sent, ['HSTRY_TAKEOVER_POLL', 'HSTRY_TAKEOVER_POLL',
   'HSTRY_TAKEOVER_POLL', 'HSTRY_TAKEOVER_POLL',
   'HSTRY_TAKEOVER_DONE', 'HSTRY_TAKEOVER_DONE'],
