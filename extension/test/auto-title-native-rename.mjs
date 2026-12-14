@@ -210,3 +210,33 @@ console.log('PASS delayed native rename: bounded wait, manual/navigation guards,
   schedule(); assert.equal(proposals.length, 2, 'confirmed native write is never repeated');
 }
 console.log('PASS root continuation title: verified account and receipt, current title, exactly one native write');
+
+// The historical archive may lag behind an already verified handoff.
+{
+  const start = script.indexOf('  function maybeNameNewChat()');
+  const end = script.indexOf('  // Only a real user submission', start);
+  const url = '/c/99999999-aaaa-4bbb-8ccc-dddddddddddd';
+  const old = 'Continue project work';
+  let requests = 0, commits = 0;
+  const timers = [];
+  const context = {
+    location: {pathname:url,href:'https://chatgpt.com'+url},
+    document:{title:old,querySelector:q=>q.includes('assistant')?{}:null},
+    titleAccount:{path:'/',accountId:'88888888-aaaa-4bbb-8ccc-dddddddddddd'},
+    titlePredecessorUrl:'https://chatgpt.com/c/11111111-1111-4111-8111-111111111111',
+    newChatLanding:true,newChatSubmitted:true,firstSubmittedPath:'/',firstSubmittedAtMs:1,
+    titleHandoffDestination:url,landingPath:'/',isLanding:()=>false,
+    titleTargetPath:null,autoTitleAttempted:false,manualTitleEdit:false,titleProposalInFlight:false,
+    titleStableSinceMs:1,lastObservedTitle:old,titleWaitTimer:null,lastProposedTitle:null,
+    titleLookupRetries:0,titleRetryTimer:null,clearTimeout(){},setTimeout:fn=>timers.push(fn),
+    send:async()=>++requests===1?{ok:false,retryable:true}:{ok:true,title:'HSTRY — Chat continuation recovery'},
+    renameUsingChatGPT:async()=>{commits++;return true},scheduleWarningCheck(){}
+  };
+  const run = vm.runInNewContext('(function(){'+script.slice(start,end)+';return maybeNameNewChat;})()',context);
+  run(); await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual([requests,commits,timers.length],[1,0,1]);
+  const retry = timers.shift();
+  retry(); await new Promise(resolve=>setImmediate(resolve));
+  retry();run(); await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual([requests,commits],[2,1]);
+}

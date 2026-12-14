@@ -23,6 +23,7 @@ let activeBanner = null;
 let editorValue = '';
 let sendReady = true;
 let modelReady = true;
+let submenuReady = mode !== 'late-submenu';
 let modelLabel = ['auto-medium', 'missing-model-option', 'unknown-power',
   'model-changed-draft'].includes(mode) ? '6 Medium' : '6 Extra High';
 let modelMenuOpen = false;
@@ -123,7 +124,7 @@ const context = {
           mode !== 'missing-model-option' ? [six] : [];
       }
       if (selector === '[role="menuitem"][aria-label="Select model"]') {
-        return modelMenuOpen && !modelSubmenuOpen ? [selectModel] : [];
+        return submenuReady && modelMenuOpen && !modelSubmenuOpen ? [selectModel] : [];
       }
       if (selector === '[aria-label="Power"][data-reasoning-slider]') {
         return modelMenuOpen && modelSelected ? [power] : [];
@@ -292,7 +293,7 @@ assert.equal(composerSends, 0, 'an unrelated destination draft must block automa
 assert.equal(editorValue, 'Unrelated draft from a different chat', 'preserve the existing draft');
 assert.equal(finished, false, 'do not acknowledge a blocked handoff');
 editorValue = ''; // The user has safely cleared the unrelated draft.
-if (!['missing-source-model', 'auto-medium', 'missing-model-option',
+if (!['late-submenu', 'late-model-picker', 'missing-source-model', 'auto-medium', 'missing-model-option',
   'unknown-power', 'model-changed-draft'].includes(mode)) {
   restoreStaleDraftAfterInsert = true;
   observerCallback();
@@ -308,6 +309,36 @@ if (!['missing-source-model', 'auto-medium', 'missing-model-option',
   assert.equal(finished, false, 'do not acknowledge a stale editor submission');
   editorValue = '';
   pollTick(); // The worker's existing 800 ms poll resumes after draft recovery.
+}
+if (mode === 'late-submenu') {
+  observerCallback(); await settle();
+  for (let i = 0; i < 33; i++) { flushTimers(); await settle(); }
+  assert.equal(composerSends, 0);
+  assert.equal(modelClicks, 1);
+  assert.ok(bannerMessages.some(t => /waiting for the model menu/i.test(t)));
+  submenuReady = true;
+  for (let i = 0; i < 42 && !finished; i++) { flushTimers(); await settle(); }
+  assert.equal(composerSends, 1);
+  assert.equal(finished, true);
+  assert.equal(modelClicks, 1);
+  return;
+}
+if (mode === 'late-model-picker') {
+  modelReady = false;
+  const before = modelClicks;
+  observerCallback(); await settle();
+  for (let i = 0; i < 6; i++) { flushTimers(); await settle(); }
+  assert.equal(composerSends, 0);
+  assert.equal(modelClicks, before);
+  assert.equal(editorValue, '');
+  assert.ok(bannerMessages.some(t => /waiting for the model picker/i.test(t)));
+  assert.ok(!bannerMessages.some(t => /control is unavailable/i.test(t)));
+  modelReady = true;
+  for (let i = 0; i < 42 && !finished; i++) { flushTimers(); await settle(); }
+  assert.equal(composerSends, 1);
+  assert.equal(finished, true);
+  assert.equal(modelClicks, before + 1);
+  return;
 }
 if (mode === 'delayed-native-send') sendReady = false;
 observerCallback();
@@ -418,4 +449,4 @@ console.log('PASS late composer recovers the original pending handoff exactly on
 }
 for (const mode of ['prior-attempt', 'missing-source-model', 'wrong-submitted',
   'missing-submitted', 'correct', 'delayed-native-send', 'auto-medium',
-  'missing-model-option', 'unknown-power', 'model-changed-draft']) await run(mode);
+  'missing-model-option', 'unknown-power', 'model-changed-draft', 'late-model-picker', 'late-submenu']) await run(mode);

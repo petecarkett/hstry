@@ -84,6 +84,7 @@
   let firstSubmittedAtMs = null, firstSubmittedPath = null, titleAccount = null, titlePredecessorUrl = null;
   let firstSubmittedText = null, titleHandoffDestination = null;
   let titleProposalInFlight = false, lastProposedTitle = null;
+  let titleLookupRetries = 0, titleRetryTimer = null;
   let titleTargetPath = null, lastObservedTitle = '', titleStableSinceMs = 0, titleWaitTimer = null;
   document.addEventListener('click', event => {
     if (!event.isTrusted) return;
@@ -97,6 +98,7 @@
       newChatSubmitted = false; autoTitleAttempted = false;
       firstSubmittedAtMs = null; firstSubmittedPath = null; titleAccount = null; titlePredecessorUrl = null;
       firstSubmittedText = null; titleHandoffDestination = null;
+      clearTimeout(titleRetryTimer); titleLookupRetries = 0;
       lastProposedTitle = null; manualTitleEdit = false; titleTargetPath = null;
       lastObservedTitle = ''; titleStableSinceMs = 0; clearTimeout(titleWaitTimer);
     }
@@ -190,7 +192,7 @@
     if (root && (firstSubmittedPath !== '/' || !titleAccount ||
         (titleAccount.path !== '/' && titleAccount.path !== path) ||
         (!titlePredecessorUrl && (!firstSubmittedText || normalizeTitlePrompt(firstUser) !== firstSubmittedText)))) return;
-    if (lastProposedTitle === originalTitle) return;
+    if (lastProposedTitle === originalTitle || document.querySelector('form [role="textbox"]')?.innerText?.trim()) return;
     lastProposedTitle = originalTitle;
     titleProposalInFlight = true;
     void (async () => {
@@ -200,11 +202,30 @@
       const result = await send({ type: 'hstryAutoTitleProposal', url: location.href,
         title: originalTitle, openedAtMs: firstSubmittedAtMs,
         predecessorUrl, nativeAccountId: root ? titleAccount.accountId : null });
+      if (result?.retryable && titlePredecessorUrl && !autoTitleAttempted &&
+          !manualTitleEdit && location.pathname === path && document.title === originalTitle) {
+        if (titleLookupRetries < 3) {
+          clearTimeout(titleRetryTimer);
+          titleRetryTimer = setTimeout(() => {
+            if (autoTitleAttempted || manualTitleEdit || location.pathname !== path ||
+                titleTargetPath !== path || document.title !== originalTitle ||
+                lastProposedTitle !== originalTitle || titleHandoffDestination !== path) return;
+            lastProposedTitle = null;
+            maybeNameNewChat();
+          }, [2500, 8000, 20000][titleLookupRetries++]);
+        } else {
+          fallbackBanner('HSTRY continued this chat, but could not verify a project title in the archive. Your chat is unchanged.');
+        }
+        return;
+      }
       if (result?.ok && result.title && result.title !== originalTitle && !manualTitleEdit &&
           location.pathname === path && document.title === originalTitle) {
         // Never retry a native write, even if its response is uncertain.
         autoTitleAttempted = true;
-        await renameUsingChatGPT(originalTitle, result.title, path);
+        const renamed = await renameUsingChatGPT(originalTitle, result.title, path);
+        if (!renamed && !manualTitleEdit && location.pathname === path && document.title === originalTitle) {
+          fallbackBanner('HSTRY could not confirm the title. Suggested name is ' + result.title);
+        }
       }
     })().catch(() => {}).finally(() => {
       titleProposalInFlight = false;
@@ -555,32 +576,61 @@
         throw new Error('Destination changed during automatic model selection');
       }
     };
+    // The landing composer mounts independently of the picker and its
+    // submenus. Wait in the same attempt. Never repeat a menu click here.
+    const readyControl = async (selector, label, limit = 24) => {
+      for (let i = 0; i < limit; i++) {
+        check();
+        const items = visible(selector);
+        if (items.length > 1) throw new Error('Multiple controls for ' + label);
+        const control = items[0];
+        if (control && !control.disabled && control.getAttribute('aria-disabled') !== 'true') return control;
+        if (i === 2) fallbackBanner('HSTRY is waiting for ' + label + '. The same continuation will resume automatically. No message has been sent.');
+        await pause(250);
+      }
+      throw new Error('Still waiting for ' + label);
+    };
     let opened = false;
     try {
+      const picker = await readyControl('button[aria-label="Select ChatGPT model"]', 'the model picker', 120);
       check();
-      const picker = exactlyOne('button[aria-label="Select ChatGPT model"]');
       if (picker.getAttribute('aria-expanded') !== 'true') {
         picker.click();
         opened = true;
         await pause(180);
       }
       check();
+      // A loading menu is neither a missing option nor a denial.
+      for (let n = 0; n < 24 && !visible('[role="menuitemradio"]').length &&
+           !visible('[role="menuitem"][aria-label="Select model"]').length; n++) {
+        await pause(150);
+        check();
+      }
       if (!visible('[role="menuitemradio"]').length) {
-        exactlyOne('[role="menuitem"][aria-label="Select model"]').click();
+        const submenu = await readyControl('[role="menuitem"][aria-label="Select model"]', 'the model menu');
+        check();
+        submenu.click();
         await pause(180);
         check();
       }
+      for (let n = 0; n < 24 && !visible('[role="menuitemradio"]').length; n++) {
+        await pause(150);
+        check();
+      }
+      if (!visible('[role="menuitemradio"]').length) throw new Error('Still waiting for model choices');
       const six = visible('[role="menuitemradio"]')
         .filter(el => comparableText(el.innerText || el.textContent) === 'GPT-6');
-      if (six.length !== 1 || six[0].disabled) {
+      if (six.length !== 1 || six[0].disabled || six[0].getAttribute?.('aria-disabled') === 'true') {
         throw new Error('Exactly one GPT-6 option is required');
       }
+      check();
       six[0].click();
       await pause(180);
       let verifiedPower = false;
       for (let i = 0; i < 5; i++) {
         check();
-        const control = exactlyOne('[aria-label="Power"][data-reasoning-slider]');
+        const control = await readyControl('[aria-label="Power"][data-reasoning-slider]', 'the reasoning slider');
+        check();
         const slider = control.querySelector('[role="slider"]');
         const value = Number(slider?.getAttribute('aria-valuenow'));
         const max = Number(slider?.getAttribute('aria-valuemax'));
@@ -734,6 +784,14 @@
       const current = readSourceIntent(true);
       if (done?.ok && done.completed && location.pathname === path &&
           current?.token === intent.token && current?.sourceUrl === intent.sourceUrl) {
+        // Late DONE has the same naming obligation as the fast path.
+        // Reuse only this page's original submission and account evidence.
+        if (newChatLanding && titlePredecessorUrl === intent.sourceUrl &&
+            firstSubmittedAtMs && current.sendAttemptedAt) {
+          newChatSubmitted = true;
+          titleHandoffDestination = path;
+          queueTitleCheck();
+        }
         sessionStorage.removeItem(INTENT_KEY);
         document.getElementById('hstry-takeover-feedback')?.remove();
       }
@@ -795,6 +853,7 @@
         throw new Error('Destination composer contains an existing draft; continuation paused');
       }
       await ensureHandoffModel(intent, editor);
+      document.getElementById('hstry-takeover-feedback')?.remove();
       if (!prepared && !enterPrompt(editor, prompt)) {
         throw new Error('ChatGPT did not accept the takeover text');
       }
@@ -903,6 +962,10 @@
       }
       if (clicked && !onHandoffLanding(result.landingPath)) handoffStarted = false;
       const message = String(e.message || e);
+      if (!clicked && /^Still waiting for /.test(message)) {
+        fallbackBanner('HSTRY is waiting for ChatGPT to finish loading. This tab will retry automatically while the handoff is valid. No message has been sent.');
+        return;
+      }
       fallbackBanner(/Destination project changed/.test(message)
         ? 'HSTRY paused because the tab changed projects. Do not send the continuation here; return to its original project.'
         : /Destination composer/.test(message)
@@ -923,7 +986,12 @@
     let retries = 0;
     let composerWaits = 0;
     const poll = setInterval(() => {
-      if (handoffStarted) return clearInterval(poll);
+      // A model check can still be in progress. If it pauses before
+      // Send, the same landing needs this bounded wake-up timer.
+      if (handoffStarted) {
+        if (readSourceIntent(true)?.sendAttemptedAt || ++composerWaits > 750) clearInterval(poll);
+        return;
+      }
       if (checkingHandoff) {
         // Do not exhaust initial retries while a worker response is in flight.
         if (++composerWaits > 750) clearInterval(poll);
@@ -947,6 +1015,16 @@
     takeOverIfPending();
   }
 
+  let titleCheckTimer = null;
+  function queueTitleCheck() {
+    if (titleCheckTimer !== null || !newChatSubmitted || autoTitleAttempted || manualTitleEdit) return;
+    // Throttle independently of the terminal-warning debounce. Continuous
+    // page mutations must not postpone a ready title indefinitely.
+    titleCheckTimer = setTimeout(() => {
+      titleCheckTimer = null;
+      maybeNameNewChat();
+    }, 700);
+  }
   let observer;
   function scheduleWarningCheck() {
     void reconcileSubmittedHandoff();
@@ -959,7 +1037,8 @@
     }
     void showContinuationStatus();
     clearTimeout(detectionTimer);
-    detectionTimer = setTimeout(() => { detectLimit(); maybeNameNewChat(); }, 700);
+    queueTitleCheck();
+    detectionTimer = setTimeout(detectLimit, 700);
   }
   window.addEventListener('hstry:native-submit-account', event => {
     const detail = event?.detail;

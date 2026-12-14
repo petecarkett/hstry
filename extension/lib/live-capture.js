@@ -56,6 +56,7 @@ export function resolveLiveProjectName(capture, status) {
 
 // Generic titles and unspecific predecessor labels do not establish a task.
 function vagueTaskTitle(value) {
+  if (/^(?:(?:continue|resume|recover)\s+(?:(?:the|existing|current|previous|unfinished|project|chat|this)\s+)*(?:work|tasks?|project|history|conversation)|continue the unfinished work from this existing ChatGPT conversation.*)$/i.test(String(value ?? '').trim())) return true;
   return /^(?:new chat|chatgpt|task status check|read history chat|recover conversation history|continue (?:qa verification|existing project|(?:the )?conversation)|(?:continue|advance|resume)\s+(?:the\s+)?(?:\S+\s+)?work)$/i
     .test(String(value ?? '').trim());
 }
@@ -68,16 +69,22 @@ export function taskFromHstryContinuation(generated, parentUrl, archived, source
   if (!parent || parent.projectId !== (projectId ?? null)) return null;
   const seen = new Set();
   for (let i = 0; parent && i < 8; i++) {
-    if (seen.has(parent.conversationId)) return null;
+    if (parent.projectId !== (projectId ?? null) || seen.has(parent.conversationId)) return null;
     seen.add(parent.conversationId);
     const entry = (archived ?? []).find(item => item?.source_id === sourceId &&
       (item.workspace ?? null) === (projectId ?? null) &&
       item.external_id?.toLowerCase() === parent.conversationId);
     if (!entry) return null;
-    const name = String(entry.title ?? '').trim()
-      .replace(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2} — [^—]+ — /, '');
+    const raw = String(entry.title ?? '').trim();
+    const formatted = raw.match(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2} — ([^—]+) — (.+)$/);
+    const name = formatted ? formatted[2] : raw;
     const task = name.replace(/^(?:Branch · |Branch of )/i, '').replace(/\s+\d+$/, '');
     if (task && !vagueTaskTitle(task) && !/^Continue the unfinished work/i.test(task)) {
+      // A root chat has no project slug. Preserve a real project label
+      // from its verified same-account parent instead of losing it.
+      if (!projectId && formatted && formatted[1] !== 'Workspace') {
+        return formatted[1] + ' — ' + task;
+      }
       return task;
     }
     const prompt = String(entry.first_user_message ?? '');
@@ -105,7 +112,8 @@ export function nextArchivedTaskNumber(nativeTitle, archived, sourceId, projectI
         entry.message_count === 0 || entry.message_count === 1 ||
         !Number.isFinite(at) || at > limit) continue;
     const raw = String(entry.title ?? '').trim()
-      .replace(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2} — [^—]+ — /, '');
+      .replace(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2} — ([^—]+) — /,
+        (_, label) => !projectId && label !== 'Workspace' ? label + ' — ' : '');
     const match = raw.match(/^(.*?)(?:\s+(\d+))?$/);
     if (match && match[1].toLowerCase() === task) {
       related.push({ at, id: entry.external_id, explicit: match[2] ? Number(match[2]) : null });
@@ -161,7 +169,8 @@ export function proposedWorkspaceChatTitle(settings, status, route, nativeTitle,
   const time = `${values.year}-${values.month}-${values.day} ${values.hour}:${values.minute}`;
   const numbered = Number.isSafeInteger(seriesNumber) && seriesNumber > 0 && seriesNumber < 10_000 &&
     !/\s+\d+$/.test(title) ? `${title} ${seriesNumber}` : title;
-  return `${time} — ${name} — ${numbered}`;
+  if (!route.projectId && /^[^—]{1,50} — .+/.test(numbered)) return time + ' — ' + numbered;
+  return time + ' — ' + name + ' — ' + numbered;
 }
 
 // Prioritize verified captured conversations without bypassing canonical account
