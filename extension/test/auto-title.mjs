@@ -154,3 +154,25 @@ assert.equal(taskFromHstryContinuation('MT5 evaluator',prevUrl,
   'ChatGPT specific title is preferred over ancestor text');
 
 console.log('PASS Workspace naming: original London time, task, native sequence, archive numbering, source/project isolation, generic titles');
+
+const rootParent = 'https://chatgpt.com/c/' + prevId;
+const namedProject = [item('2026-12-12 10:00 — HSTRY — Chat continuation recovery', prevId, null)];
+for (const vague of ['Continue existing task', 'Continue project work', 'Recover History',
+    'Resume project tasks', 'Continue the unfinished work from this existing ChatGPT conversation']) {
+  const inherited = taskFromHstryContinuation(vague, rootParent, namedProject, sourceId, null);
+  assert.equal(inherited, 'HSTRY — Chat continuation recovery', vague);
+  assert.equal(proposedWorkspaceChatTitle(settings, rootStatus, rootRoute, inherited, at, null, rootAccount),
+    '2026-11-07 17:28 — HSTRY — Chat continuation recovery');
+}
+assert.equal(taskFromHstryContinuation('Continue project work', rootParent, namedProject, 'foreign', null), null);
+assert.equal(taskFromHstryContinuation('Continue project work', rootParent,
+  [item('Continue Existing Task', prevId, null)], sourceId, null), null);
+assert.equal(taskFromHstryContinuation('Continue project work', rootParent,
+  [item('Continue the unfinished work from this existing ChatGPT conversation', prevId, null)], sourceId, null), null);
+assert.equal(proposedWorkspaceChatTitle(settings, rootStatus, rootRoute, 'HSTRY — Chat continuation recovery',
+  at, null, null), null, 'no root title without independently verified account');
+
+assert.equal(nextArchivedTaskNumber('HSTRY — Chat continuation recovery',
+  [item('2026-12-12 10:00 — HSTRY — Chat continuation recovery 4', prevId, null),
+   item('2026-12-12 10:00 — Other — Chat continuation recovery 8', 'other', null)],
+  sourceId, null, conversationId), 5);

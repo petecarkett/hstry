@@ -527,13 +527,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       // Reuse the installed read-only HSTRY archive. Missing archive data must
       // not invent an ordinal or race another new conversation.
       const endpoint = `http://127.0.0.1:${settings.port}/sessions?source=${encodeURIComponent(owner.sourceId)}&limit=5000`;
-      const response = await fetch(endpoint, { signal: AbortSignal.timeout(4000) });
-      if (!response.ok) return { ok: false };
-      const sessions = await response.json();
+      const retry = { ok: false, retryable: Boolean(message.predecessorUrl) };
+      let sessions;
+      try {
+        const response = await fetch(endpoint, { signal: AbortSignal.timeout(4000) });
+        if (!response.ok) return response.status >= 500 ? retry : { ok: false };
+        sessions = await response.json();
+      } catch {
+        return retry;
+      }
       if (sessions?.ok !== true || !Array.isArray(sessions.result)) return { ok: false };
       const task = taskFromHstryContinuation(message.title, message.predecessorUrl,
         sessions.result, owner.sourceId, route.projectId);
-      if (!task) return { ok: false };
+      if (!task) return retry;
       const number = nextArchivedTaskNumber(task, sessions.result, owner.sourceId,
         route.projectId, route.conversationId, message.openedAtMs);
       const title = proposedWorkspaceChatTitle(settings, status, route, task,
